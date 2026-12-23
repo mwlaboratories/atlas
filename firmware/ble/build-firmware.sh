@@ -14,7 +14,8 @@
 # zmk-config does. Uses the zmk-nix dev shell (west + SDK).
 #
 # Hacking on the module itself? Point the build at a local checkout instead of
-# the west-cloned one by adding to the west build flags below:
+# the west-cloned one by adding to the west build flags below
+# (with ADS1220=1 there already is a ZMK_EXTRA_MODULES: add yours to it with a ;):
 #   -DZMK_EXTRA_MODULES="$HOME/Documents/repos/zmk-strata"
 # (and push to GitHub when done — west.yml is what ships).
 set -euo pipefail
@@ -30,6 +31,8 @@ if [ "$ads1220" = 1 ]; then
   # half; the shared part is ads1220.dtsi) from config/boards/shields/atlas/.
   # Drivers: ads1220-zephyr-module + analog-axis-hires-input-zephyr-module in
   # west.yml. Register values: our bench proof, tag bench/ads1220.
+  # The left half's force curve is our own module, atlas-tp-curve/ next to this
+  # script; the build only uses it where the devicetree has an atlas,tp-curve node.
   if [ "$kb" != atlas ]; then
     echo "ADS1220=1: only the atlas PCB carries an ADS1220, not '$kb'" >&2
     exit 1
@@ -48,7 +51,8 @@ nix develop -c bash -euo pipefail -c '
     extra=()
     if [ "$ads1220" = 1 ]; then
       extra=("-DEXTRA_CONF_FILE=$dir/ads1220.conf"
-             "-DEXTRA_DTC_OVERLAY_FILE=$dir/ads1220_$part.overlay")
+             "-DEXTRA_DTC_OVERLAY_FILE=$dir/ads1220_$part.overlay"
+             "-DZMK_EXTRA_MODULES=$PWD/atlas-tp-curve")
     fi
     west build -p -s zmk/app -b "xiao_ble//zmk" -d "build/${kb}_$part" -- \
       -DSHIELD="${kb}_$part" -DZMK_CONFIG="$PWD/config" "${extra[@]}"

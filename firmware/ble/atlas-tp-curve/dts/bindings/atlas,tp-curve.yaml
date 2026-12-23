@@ -1,0 +1,8 @@
+description: Turns raw analog-axis-hires force readings into relative pointer motion
+compatible: "atlas,tp-curve"
+include: base.yaml
+properties:
+  source:
+    type: phandle
+    required: true
+    description: analog-axis-hires device; axis 0 is Y, axis 1 is X

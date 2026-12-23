@@ -1,0 +1,6 @@
+name: atlas-tp-curve
+build:
+  cmake: .
+  kconfig: Kconfig
+  settings:
+    dts_root: .

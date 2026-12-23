@@ -35,14 +35,19 @@
 
 / {
     /*
-     * This half is the central: its own stick feeds a listener directly, the
-     * right half's arrives over the split (same reg as in ads1220_right.overlay).
-     * Both move the pointer, unscaled; speed and scroll layers are
-     * input-processors to add on the listeners.
+     * This half is the central: its own stick feeds a listener through the
+     * force curve (atlas-tp-curve), the right half's arrives over the split
+     * (same reg as in ads1220_right.overlay), still without a curve. Speed and
+     * scroll layers are input-processors to add on the listeners.
      */
+    tp_curve: tp_curve {
+        compatible = "atlas,tp-curve";
+        source = <&trackpoint>;
+    };
+
     trackpoint_left_listener {
         compatible = "zmk,input-listener";
-        device = <&trackpoint>;
+        device = <&tp_curve>;
     };
 
     split_inputs {
@@ -59,4 +64,40 @@
         compatible = "zmk,input-listener";
         device = <&trackpoint_right>;
     };
+};
+
+/* 125 Hz; after 30 s of rest 25 Hz, so the first push still feels immediate */
+&trackpoint {
+    poll-period-downshift-ms = <8 30000 40>;
+};
+
+&ads1220 {
+    channel@0 { zephyr,acquisition-time = <330>; };   /* SPS */
+    channel@1 { zephyr,acquisition-time = <330>; };
+};
+
+/*
+ * Measured on the first v4.3 left half: AIN0 falls when the stick is pushed
+ * away, AIN1 falls when it is pushed right. So Y is -AIN0 and X is -AIN1.
+ *
+ * The curve takes the raw readings; the scaled output below doesn't move the
+ * pointer, but the driver still uses it to tell when the stick is at rest
+ * (poll-period-downshift-ms). 20000 + 1016 * 2000 = 2052000.
+ */
+&trackpoint_x {
+    zephyr,axis = <INPUT_REL_Y>;
+    invert-input;
+    in-min = <(-2052000)>;
+    in-max = <2052000>;
+    out-min = <(-1016)>;
+    out-max = <1016>;
+};
+
+&trackpoint_y {
+    zephyr,axis = <INPUT_REL_X>;
+    invert-input;
+    in-min = <(-2052000)>;
+    in-max = <2052000>;
+    out-min = <(-1016)>;
+    out-max = <1016>;
 };
