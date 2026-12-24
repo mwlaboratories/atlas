@@ -32,16 +32,44 @@
     drdy-gpios = <&xiao_d 0 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
 };
 
-/* The stick sits turned 180 degrees on this half: both axes change sign. */
+/* 125 Hz; after 30 s of rest 25 Hz, as on the left half */
+&trackpoint {
+    poll-period-downshift-ms = <8 30000 40>;
+};
+
+&ads1220 {
+    channel@0 { zephyr,acquisition-time = <330>; };   /* SPS */
+    channel@1 { zephyr,acquisition-time = <330>; };
+};
+
+/*
+ * The stick sits turned 180 degrees compared with the left half, where
+ * Y is -AIN0 and X is -AIN1 (measured): here Y is AIN0 and X is AIN1.
+ * The scaled output only tells the driver when the stick is at rest, see
+ * ads1220_left.overlay.
+ */
 &trackpoint_x {
-    invert-input;
+    zephyr,axis = <INPUT_REL_Y>;
+    in-min = <(-2052000)>;
+    in-max = <2052000>;
+    out-min = <(-1016)>;
+    out-max = <1016>;
 };
 
 &trackpoint_y {
-    invert-input;
+    zephyr,axis = <INPUT_REL_X>;
+    in-min = <(-2052000)>;
+    in-max = <2052000>;
+    out-min = <(-1016)>;
+    out-max = <1016>;
 };
 
 / {
+    tp_curve: tp_curve {
+        compatible = "atlas,tp-curve";
+        source = <&trackpoint>;
+    };
+
     /* Pointer events to the left half (the central) over the BLE split; the
      * reg only has to match the one in ads1220_left.overlay. */
     split_inputs {
@@ -51,7 +79,7 @@
         trackpoint@1 {
             compatible = "zmk,input-split";
             reg = <1>;
-            device = <&trackpoint>;
+            device = <&tp_curve>;
         };
     };
 };

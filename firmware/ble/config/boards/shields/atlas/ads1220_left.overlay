@@ -5,6 +5,7 @@
  * MOSI D10), so the bus gets its own pinctrl.
  */
 #include "ads1220.dtsi"
+#include <input/processors.dtsi>
 
 &pinctrl {
     ads1220_spi_default: ads1220_spi_default {
@@ -37,9 +38,20 @@
     /*
      * This half is the central: its own stick feeds a listener through the
      * force curve (atlas-tp-curve), the right half's arrives over the split
-     * (same reg as in ads1220_right.overlay), still without a curve. Speed and
-     * scroll layers are input-processors to add on the listeners.
+     * (same reg as in ads1220_right.overlay), with the curve already applied.
+     *
+     * As on old_prototype: moving a stick switches on the mouse layer (5) until
+     * 1 s after the last movement, and on the scroll layer (6) the sticks scroll.
+     * Left is the fast stick, right the precise one at half the speed. The curve
+     * gives up to 3000 counts/s, hence the large scroll divisors.
      */
+    zip_xy_to_scroll: zip_xy_to_scroll {
+        compatible = "zmk,input-processor-code-mapper";
+        #input-processor-cells = <0>;
+        type = <INPUT_EV_REL>;
+        map = <INPUT_REL_X INPUT_REL_HWHEEL>, <INPUT_REL_Y INPUT_REL_WHEEL>;
+    };
+
     tp_curve: tp_curve {
         compatible = "atlas,tp-curve";
         source = <&trackpoint>;
@@ -48,6 +60,12 @@
     trackpoint_left_listener {
         compatible = "zmk,input-listener";
         device = <&tp_curve>;
+        input-processors = <&zip_temp_layer 5 1000>;
+
+        scroll {
+            layers = <6>;
+            input-processors = <&zip_xy_scaler 1 64>, <&zip_xy_to_scroll>;
+        };
     };
 
     split_inputs {
@@ -63,7 +81,18 @@
     trackpoint_right_listener {
         compatible = "zmk,input-listener";
         device = <&trackpoint_right>;
+        input-processors = <&zip_xy_scaler 1 2>, <&zip_temp_layer 5 1000>;
+
+        scroll {
+            layers = <6>;
+            input-processors = <&zip_xy_scaler 1 128>, <&zip_xy_to_scroll>;
+        };
     };
+};
+
+/* not in the middle of typing, so a bump can't turn the space bar into a mouse key */
+&zip_temp_layer {
+    require-prior-idle-ms = <150>;
 };
 
 /* 125 Hz; after 30 s of rest 25 Hz, so the first push still feels immediate */
