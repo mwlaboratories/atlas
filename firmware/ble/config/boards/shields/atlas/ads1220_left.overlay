@@ -43,7 +43,8 @@
      * As on old_prototype: moving a stick switches on the mouse layer (5) until
      * 1 s after the last movement, and on the scroll layer (6) the sticks scroll.
      * Left is the fast stick, right the precise one at half the speed. The curve
-     * gives up to 3000 counts/s, hence the large scroll divisors.
+     * gives up to 3600 counts/s. Scrolling is in 1/16 wheel notches
+     * (CONFIG_ZMK_POINTING_SMOOTH_SCROLLING in ads1220.conf).
      */
     zip_xy_to_scroll: zip_xy_to_scroll {
         compatible = "zmk,input-processor-code-mapper";
@@ -64,7 +65,7 @@
 
         scroll {
             layers = <6>;
-            input-processors = <&zip_xy_scaler 1 64>, <&zip_xy_to_scroll>;
+            input-processors = <&zip_xy_scaler 1 2>, <&zip_xy_to_scroll>;
         };
     };
 
@@ -85,7 +86,7 @@
 
         scroll {
             layers = <6>;
-            input-processors = <&zip_xy_scaler 1 128>, <&zip_xy_to_scroll>;
+            input-processors = <&zip_xy_scaler 1 6>, <&zip_xy_to_scroll>;
         };
     };
 };

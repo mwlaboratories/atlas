@@ -21,7 +21,7 @@
 
 /* Forces in ADC counts, speeds in pointer counts per second, times in ms. */
 static struct params {
-	float mode;  /* 0 = plain linear (v4), 1 = curve */
+	float mode;  /* 0 = plain linear (v4), 1 = curve, 2 = points */
 	float lin;   /* mode 0: counts per (count/s) */
 	float fc;    /* smoothing cutoff at rest, Hz */
 	float beta;  /* extra Hz per (million counts/s) of force change */
@@ -34,17 +34,25 @@ static struct params {
 	float brake; /* ms of look-ahead while the force drops */
 	float boost; /* ms of look-ahead while the force rises */
 	float hold;  /* ms after a stop in which the opposite direction is ignored */
+	/* mode 2: speed v[i] at force f[i], straight lines on a log-log scale.
+	 * After IBM's TrackPoint: a slow, nearly flat part for aiming, then steep. */
+	float f[6], v[6];
 } P = {
 	/* tuned on the left half with the 3D-printed extender; after a hard push up
 	 * to ~16000 counts stay behind, so doff sits just above that */
-	.mode = 1, .lin = 200, .fc = 6, .beta = 10, .don = 26000, .doff = 18000,
-	.k = 250000, .g = 1.9f, .s0 = 150, .vmax = 3000, .brake = 35, .boost = 0, .hold = 60,
+	.mode = 2, .lin = 200, .fc = 6, .beta = 10, .don = 26000, .doff = 18000,
+	.k = 250000, .g = 1.9f, .s0 = 150, .vmax = 3000, .brake = 35, .boost = 8, .hold = 60,
+	/* found with an aiming test on the left stick, preferred blind over mode 1 */
+	.f = {18000, 30000, 79500, 300000, 500000, 700000},
+	.v = {6.1f, 16.9f, 34.6f, 740, 1004, 3594},
 };
 
 static const struct { const char *name; float *v; } names[] = {
 	{"mode", &P.mode}, {"lin", &P.lin}, {"fc", &P.fc}, {"beta", &P.beta},
 	{"don", &P.don}, {"doff", &P.doff}, {"k", &P.k}, {"g", &P.g}, {"s0", &P.s0},
 	{"vmax", &P.vmax}, {"brake", &P.brake}, {"boost", &P.boost}, {"hold", &P.hold},
+	{"f0", &P.f[0]}, {"f1", &P.f[1]}, {"f2", &P.f[2]}, {"f3", &P.f[3]}, {"f4", &P.f[4]}, {"f5", &P.f[5]},
+	{"v0", &P.v[0]}, {"v1", &P.v[1]}, {"v2", &P.v[2]}, {"v3", &P.v[3]}, {"v4", &P.v[4]}, {"v5", &P.v[5]},
 };
 
 struct telemetry { uint32_t ms; int32_t x, y; int16_t dx, dy; };
@@ -83,6 +91,27 @@ static float curve_speed(float m)
 	float p = powf(n, P.g);
 
 	return P.s0 * n + P.vmax * p / (1.0f + p);
+}
+
+static float points_speed(float m)
+{
+	int i = 0;
+
+	if (m >= P.f[5]) {
+		return P.v[5];
+	}
+	if (m <= P.f[0]) {
+		return P.v[0];
+	}
+	while (i < 4 && m > P.f[i + 1]) {
+		i++;
+	}
+
+	float f0 = fmaxf(P.f[i], 1.0f), f1 = fmaxf(P.f[i + 1], f0 * 1.001f);
+	float v0 = fmaxf(P.v[i], 0.1f), v1 = fmaxf(P.v[i + 1], 0.1f);
+	float a = CLAMP(logf(m / f0) / logf(f1 / f0), 0.0f, 1.0f);
+
+	return v0 * expf(a * logf(v1 / v0));
 }
 
 static void step(float x, float y, float dt, uint32_t ms, float v[2])
@@ -141,7 +170,11 @@ static void step(float x, float y, float dt, uint32_t ms, float v[2])
 
 	ahead = CLAMP(ahead, 0.0f, 2.0f * m);
 
-	float s = ahead > P.doff ? curve_speed(ahead - P.doff) : 0;
+	float s = 0;
+
+	if (ahead > P.doff) {
+		s = P.mode > 1.5f ? points_speed(ahead) : curve_speed(ahead - P.doff);
+	}
 
 	v[0] = s * ux;
 	v[1] = s * uy;
