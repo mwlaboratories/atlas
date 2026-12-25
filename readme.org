@@ -17,8 +17,8 @@ battery, Bluetooth to the host and sleep are still to be tested.
 
 ** Repository
 
-| =cad/=                    | Case parts as STEP, per half: wooden housing, switch plate, bottom plate |
-| =pcb/=                    | KiCad project: =atlas-left=, =atlas-right= and =atlas-panel= (both halves, as ordered) |
+| =cad/=                    | Parts to print or mill, per half: housing, switch plate, bottom plate, trackpoint spacer. See =cad/README.org= |
+| =pcb/=                    | KiCad boards v4.3: =atlas-left=, =atlas-right= and =atlas-panel= (both halves, as ordered); STEP models in =pcb/export/= |
 | =firmware/ble/=           | ZMK workspace, BLE split: shields =atlas= (the PCB; 4×5 col2row diode matrix, ADS1220 trackpoints) and =old_prototype= (breakout prototype) |
 | =firmware/esb/=           | The same two shields with the halves on Enhanced ShockBurst to a USB dongle |
 | =images/=, =nix/=         | Photo, keymap drawing and the keymap-drawer setup |

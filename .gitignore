@@ -34,8 +34,7 @@ pcb/fab/
 *-pos.csv
 *_gerbers.zip
 /renders/
-# Printable test-fit models (pcb/testfit.py) and local board review notes
-pcb/testfit/
+# Local board review notes
 # Local case tools and generated outputs
 cad/out/
 /cad/tools/
@@ -63,6 +62,9 @@ firmware/ble/analog-axis-hires-input-zephyr-module/
 
 # keymap-drawer intermediate (SVG lands in images/keymap.svg)
 nix/keymap.yaml
+
+# Old prototype firmware workspace, local only
+firmware/prototype-ble/
 
 # Python bytecode
 __pycache__/

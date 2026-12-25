@@ -43,21 +43,6 @@ in
     echo "→ renders/atlas-{left,right}-{top,bottom}.png"
   '';
 
-  # PCBWay panel: both halves joined by two rails + the thumb-cluster bridge, with
-  # mouse bites -> pcb/atlas-panel.kicad_pcb (+ .kicad_pro/.kicad_dru). Stdlib Python,
-  # no pcbnew. See pcb/tools/panelize.py; args pass through (--pcb-dir, --out).
-  scripts.panel.exec = ''
-    cd "''${DEVENV_ROOT}"
-    python3 pcb/tools/panelize.py "$@"
-  '';
-
-  # Printable PCB test-fit models (top side flat, hotswap pin holes drilled
-  # through) for checking real switches and the case. See pcb/testfit.py.
-  scripts.testfit.exec = ''
-    cd "''${DEVENV_ROOT}"
-    ${pkgs.freecad}/bin/FreeCADCmd pcb/testfit.py
-  '';
-
   # Case pipeline (cad/tools): build123d models generated from the KiCad
   # boards, exported to cad/out/ and checked against the reference STEPs.
   # Halves build in parallel; unchanged parts come from cad/out/.cache.
@@ -99,8 +84,6 @@ in
     echo ""
     echo "  atlas — KiCad PCB, case STEP files + ZMK firmware"
     echo "  render            render pcb/atlas-{left,right}.kicad_pcb to PNGs"
-    echo "  panel             build pcb/atlas-panel.kicad_pcb (PCBWay panel) from the halves"
-    echo "  testfit           printable PCB test-fit models -> pcb/testfit/ (Bambu 3MF)"
     echo "  cad               build the case from the boards -> cad/out/, all checks (cached)"
     echo "  cad --fast        quick iteration: no reference compare, no thin-wall scan"
     echo "  cad view          case viewer at http://localhost:8737, fast rebuild after each change"

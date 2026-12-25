@@ -1,0 +1,13 @@
+#+title: Atlas — printable and millable parts
+
+Everything needed to make the mechanical parts of one keyboard. File names
+carry the board version they fit: =atlas-v4.3-<part>-<side>=.
+
+| Part            | Files                                           | Per keyboard | Made from |
+|-----------------+-------------------------------------------------+--------------+-----------|
+| Housing         | =case/atlas-v4.3-housing-{left,right}.step/.stl= | 1 left, 1 right | Milled from wood (STEP) or printed (STL) |
+| Switch plate    | =case/atlas-v4.3-switchplate-{left,right}.stl=   | 1 left, 1 right | Printed |
+| Bottom plate    | =case/atlas-v4.3-bottomplate-{left,right}.stl=   | 1 left, 1 right | Printed |
+| Trackpoint spacer | =trackpoint/tp-spacer-1.0mm.step/.stl=         | as needed    | Printed; =tp-spacer.py= regenerates it |
+
+The board itself as a 3D model, for checking fit: =../pcb/export/atlas-v4.3-{left,right}.step=.
