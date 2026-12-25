@@ -8,6 +8,6 @@ carry the board version they fit: =atlas-v4.3-<part>-<side>=.
 | Housing         | =case/atlas-v4.3-housing-{left,right}.step/.stl= | 1 left, 1 right | Milled from wood (STEP) or printed (STL) |
 | Switch plate    | =case/atlas-v4.3-switchplate-{left,right}.stl=   | 1 left, 1 right | Printed |
 | Bottom plate    | =case/atlas-v4.3-bottomplate-{left,right}.stl=   | 1 left, 1 right | Printed |
-| Trackpoint spacer | =trackpoint/tp-spacer-1.0mm.step/.stl=         | as needed    | Printed; =tp-spacer.py= regenerates it |
+| Trackpoint spacer | =trackpoint/tp-spacer-1.0mm.step/.stl=         | as needed    | Printed |
 
 The board itself as a 3D model, for checking fit: =../pcb/export/atlas-v4.3-{left,right}.step=.

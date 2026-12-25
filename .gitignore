@@ -85,3 +85,6 @@ firmware/esb/test/
 firmware/esb/optional/
 firmware/esb/ads1220-zephyr-module/
 firmware/esb/analog-axis-hires-input-zephyr-module/
+
+# Local tooling config
+.mcp.json
