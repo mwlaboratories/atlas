@@ -10,9 +10,10 @@
 34-key split ergonomic keyboard with trackpoint. Per-half XIAO nRF52840 Plus,
 BLE split, ZMK firmware, Choc V2 hotswap, 20 × 17 mm column stagger.
 
-** Status (November 2026)
+** Status (December 2026)
 
-The first 5 test PCBs (v4.3) have been ordered.
+The first 5 PCBs (v4.3) have arrived. Keys and both trackpoints work on them;
+battery, Bluetooth to the host and sleep are still to be tested.
 
 ** Repository
 
@@ -31,7 +32,7 @@ Host <--BLE-- Left (central + trackpoint) <--BLE-- Right (peripheral)
 
 ** Trackpoint wiring
 
-Sprintek SK8707 bare strain-gauge stick, read by an ADS1220 per half.
+Bare strain-gauge stick, read by an ADS1220 per half.
 Stick up, ribbon to the left, contacts far → near:
 
 | b | REFN0 | supply − |
@@ -59,7 +60,7 @@ Thumb keys: | SCROLL | LCLK | LCLK | RCLK |
 | 1N4148W SOD-123 diode               | 17 |
 | C&K PCM12SMTR power switch          | 1  |
 | C&K PTS810 reset button             | 1  |
-| Sprintek SK8707 trackpoint          | 1 (hand-soldered to J1) |
+| Strain-gauge trackpoint stick       | 1 (hand-soldered to J1) |
 | 701535 LiPo cell                    | 1 (hand-soldered to BT1) |
 
 ** Previous work

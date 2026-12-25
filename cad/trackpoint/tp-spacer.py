@@ -1,4 +1,4 @@
-"""Trackpoint spacer: plain M2 washer between a metal ear of the SK8707 sensor and
+"""Trackpoint spacer: plain M2 washer between a metal ear of the trackpoint sensor and
 the underside of the main PCB. Two per half, one per screw (H6, H7). Keeps the four
 screw heads on the sensor PCB off the main PCB.
 

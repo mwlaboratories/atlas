@@ -1,5 +1,5 @@
 /*
- * ADS1220 strain-gauge trackpoint: U2 + Sprintek SK8707 (J1), one per half.
+ * ADS1220 strain-gauge trackpoint: U2 + the stick on J1, one per half.
  * Shared part; ads1220_{left,right}.overlay include this and add the pins.
  *
  * Circuit (pcb/atlas-*.kicad_pcb), the same as the bench rig at tag bench/ads1220:
