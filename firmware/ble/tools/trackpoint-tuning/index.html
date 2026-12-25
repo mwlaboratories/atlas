@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Atlas trackpoint: tap and press tuning</title>
+<style>
+  :root { color-scheme: dark; --bg:#101116; --card:#1c1e26; --ink:#f4f1ea; --mut:#9c9ea8; --rule:#34363f; --mark:#ff632d; --z:#5fd0ff; --ok:#5fb346; --bad:#ff4d5e; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 system-ui, "Segoe UI", sans-serif; }
+  main { max-width:1280px; margin:0 auto; padding:18px; display:grid; grid-template-columns:1fr 300px; gap:18px; }
+  h1 { font-size:20px; margin:0; } h2 { font-size:16px; margin:18px 0 6px; }
+  button { font:inherit; font-weight:700; padding:8px 14px; border:2px solid #666975; background:none; color:var(--ink); cursor:pointer; }
+  button.pri { background:var(--mark); border-color:var(--mark); color:#101116; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:10px 0; }
+  #status { color:var(--mut); }
+  #task { background:var(--card); border:2px solid var(--rule); padding:12px 16px; min-height:74px; }
+  #task .step { font:600 12px ui-monospace, Consolas, monospace; letter-spacing:.14em; text-transform:uppercase; color:var(--mark); }
+  #task .big { font-size:24px; font-weight:700; line-height:1.25; }
+  #task .count { float:right; font:700 24px ui-monospace, Consolas, monospace; color:var(--mut); }
+  #task.go { border-color:var(--mark); }
+  canvas { display:block; width:100%; background:#0a0b0e; border:1px solid var(--rule); }
+  #arena { aspect-ratio:960/440; margin-top:10px; }
+  #plot { height:140px; margin-top:10px; }
+  #typebox { background:var(--card); padding:14px 16px; font:20px/1.6 ui-monospace, Consolas, monospace; margin:10px 0; }
+  #typebox .done { color:#5d606b; } #typebox .cur { background:var(--mark); color:#101116; }
+  .hint, .legend { color:var(--mut); font-size:13px; }
+  aside { background:var(--card); padding:14px; align-self:start; }
+  aside h3 { font-size:14px; margin:0 0 10px; letter-spacing:.08em; text-transform:uppercase; color:var(--mark); }
+  aside label { display:block; font-size:13px; margin-top:10px; }
+  aside label b { float:right; font:700 13px ui-monospace, Consolas, monospace; }
+  aside input[type=range] { width:100%; accent-color:var(--mark); }
+  #flash { display:inline-block; width:16px; height:16px; border-radius:50%; background:#34363f; }
+  table { border-collapse:collapse; width:100%; font-size:14px; margin-bottom:8px; }
+  th, td { text-align:right; padding:5px 10px; border-bottom:1px solid var(--rule); font-variant-numeric:tabular-nums; }
+  th:first-child, td:first-child { text-align:left; } th { color:var(--mut); font-weight:500; }
+  td.better { color:var(--ok); font-weight:700; } td.worse { color:var(--bad); font-weight:700; }
+  [hidden] { display:none !important; }
+  @media (max-width:1000px) { main { grid-template-columns:1fr; } }
+</style>
+<main>
+  <section>
+    <div class="row">
+      <h1>Atlas trackpoint: tap and press tuning</h1>
+      <button id="connect" class="pri">Connect to the left half</button>
+      <span id="flash"></span><span id="status">Not connected.</span>
+    </div>
+    <div class="row">
+      <button id="full" class="pri">Start: tune + test (about 3 min)</button>
+      <button id="onlytest">Test only</button>
+      <button id="free">Free play</button>
+      <button id="stop">Stop</button>
+    </div>
+    <div id="task"><span class="count" id="count"></span><div class="step" id="step">Ready</div><div class="big" id="big">Press Start. You record a short session first, then the page tunes itself and a test follows.</div></div>
+    <div id="typebox" hidden></div>
+    <canvas id="arena" width="1920" height="880"></canvas>
+    <div class="hint">During a run your normal cursor is hidden and you steer only the orange cross. Esc brings your cursor back; click in the field to hide it again. To drop while dragging, let go of the stick.</div>
+    <canvas id="plot" width="1900" height="280"></canvas>
+    <div class="legend">Blue: pressure (µV). Orange: sideways force. Green line: tap. Green band: press. Red line: rejected because of typing.</div>
+    <div id="results"></div>
+  </section>
+  <aside>
+    <h3>Settings</h3>
+    <div id="sliders"></div>
+    <div class="row"><button id="reset">Defaults</button></div>
+    <div class="hint" id="saved">Tuning fills these in. You can adjust them by hand afterwards.</div>
+  </aside>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const uv = c => c / 2 ** 23 * 2.048e6;
+const W = 960, H = 440;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const avg = a => a && a.length ? a.reduce((s, v) => s + v, 0) / a.length : 0;
+const median = a => [...a].sort((x, y) => x - y)[Math.floor((a.length - 1) / 2)];
+
+// ---------- settings ----------
+const DEF = { zTap: 110, maxDur: 110, slew: 120000, fOn: 40000, zHold: 90, xt: 0.3, holdMs: 30, zRel: 45, relMs: 60, holdGain: 0.35, keyMs: 300, keyWait: 40 };
+const SPEC = [
+  ['zTap', 'Tap: minimum pressure', 40, 400, 5, 'µV'], ['maxDur', 'Tap: maximum duration', 40, 300, 10, 'ms'], ['slew', 'Tap: force jump per sample', 40000, 400000, 10000, ''],
+  ['fOn', 'Touch from sideways force', 20000, 200000, 5000, ''],
+  ['zHold', 'Press: minimum pressure', 40, 400, 5, 'µV'], ['xt', 'Press: correction for sideways force', 0, 0.8, 0.05, ''], ['holdMs', 'Press: after', 10, 300, 10, 'ms'],
+  ['zRel', 'Release below', 10, 300, 5, 'µV'], ['relMs', 'Release: after', 20, 300, 10, 'ms'],
+  ['holdGain', 'Slowest pointer on a hard press', 0.1, 1, 0.05, '×'],
+  ['keyMs', 'Ignore the stick after a key', 0, 800, 20, 'ms'], ['keyWait', 'Wait for a key after a tap', 0, 150, 10, 'ms'],
+];
+let P = Object.assign({}, DEF, JSON.parse(localStorage.getItem('atlas_tp_tuning') || '{}'));
+function setP(n) { Object.assign(P, n); localStorage.setItem('atlas_tp_tuning', JSON.stringify(P)); buildSliders(); }
+function buildSliders() {
+  $('sliders').innerHTML = SPEC.map(([k, l, a, b, s]) => `<label>${l}<b id="v_${k}"></b><input type="range" id="s_${k}" min="${a}" max="${b}" step="${s}"></label>`).join('');
+  for (const [k, , , , , u] of SPEC) {
+    const el = $('s_' + k); el.value = P[k]; $('v_' + k).textContent = P[k] + ' ' + u;
+    el.oninput = () => { P[k] = +el.value; $('v_' + k).textContent = P[k] + ' ' + u; localStorage.setItem('atlas_tp_tuning', JSON.stringify(P)); };
+  }
+}
+buildSliders();
+$('reset').onclick = () => setP(DEF);
+
+// ---------- detector (also used to replay the recording) ----------
+// Tap   = the sideways force jumps within one sample (steering builds up over many), with a pressure
+//         peak in that sample or the one before, and is gone again within maxDur. The pointer is held
+//         still from the jump itself.
+// Press = pressure, less a share of the sideways force, stays above the threshold: button down at the
+//         start of the press, button up when the stick is let go.
+class Det {
+  constructor(P, cb) { this.P = P; this.cb = cb || {}; this.ev = null; this.pending = null; this.lastKey = -1e9; this.prevKey = -1e9; this.noise = 15; this.down = false; this.prevF = 0; this.pSince = null; this.rampT = null; this.rel = null; }
+  guard() { return this.P.keyMs * (this.lastKey - this.prevKey < 700 ? 1.5 : 0.6); }   // in a run of keys ignore the stick longer
+  emit(k, t, d) { this.cb[k] && this.cb[k](t, d); }
+  key(t) { this.prevKey = this.lastKey; this.lastKey = t; if (this.pending) { this.emit('rej', t, { tap: this.pending.tap }); this.pending = null; } }
+  tick(t) { if (this.pending && t >= this.pending.due) { const p = this.pending; this.pending = null; this.emit(p.tap ? 'tap' : 'bump', p.t); } }
+  sample(t, z, F) {
+    this.tick(t);
+    const P = this.P, zT = Math.max(P.zTap, 5 * this.noise), zc = z - P.xt * F / 1000, dF = F - this.prevF, pz = this.prevZ || 0; this.prevF = F; this.prevZ = z;
+    if (!this.ev && !this.down && F < P.fOn && z < zT) this.noise += (Math.abs(z) - this.noise) * 0.01;
+    if (!this.ev && !this.down && dF > P.slew) { this.ev = { t0: t, last: t, peakZ: Math.max(z, pz) }; this.emit('freeze', t); }
+    const ev = this.ev;
+    if (ev) {
+      if (z > ev.peakZ) ev.peakZ = z;
+      const active = F > P.fOn || z > zT; if (active) ev.last = t;
+      if (!active && t - ev.last >= 25) {
+        const tap = ev.peakZ >= zT && ev.last - ev.t0 + 10 <= P.maxDur; this.ev = null;
+        if (ev.t0 - this.lastKey < this.guard()) this.emit('rej', t, { tap });
+        else { this.pending = { due: t + P.keyWait, tap, t }; if (!P.keyWait) this.tick(t); }
+      } else if (t - ev.t0 > P.maxDur) this.ev = null;      // too long for a tap: carry on
+      if (this.ev) return;
+    }
+    if (!this.down) {
+      if (zc > P.zHold * 0.4) { if (this.rampT === null) this.rampT = t; } else this.rampT = null;
+      if (zc > P.zHold) { if (this.pSince === null) this.pSince = t; if (t - this.pSince >= P.holdMs && t - this.lastKey >= this.guard()) { this.down = true; this.rel = null; this.emit('down', t, this.rampT === null ? this.pSince : this.rampT); } } else this.pSince = null;
+    } else if (zc < P.zRel && F < P.fOn) { if (this.rel === null) this.rel = t; if (t - this.rel >= P.relMs) { this.down = false; this.pSince = this.rampT = null; this.emit('up', t); } } else this.rel = null;
+  }
+}
+
+// ---------- live state ----------
+let samples = [], marks = [], base = null, warm = [], tOff = Infinity, rec = null, typing = null;
+const filt = { x: W / 2, y: H / 2 }, real = { x: W / 2, y: H / 2 }; let offset = { x: 0, y: 0 };
+let rawPx = 0, filtPx = 0, rejN = 0, ripples = [], S = null, R = null;
+function flash(col) { $('flash').style.background = col; setTimeout(() => $('flash').style.background = '#34363f', 180); }
+function setFilt(x, y) { filtPx += Math.abs(x - filt.x) + Math.abs(y - filt.y); filt.x = x; filt.y = y; }
+function restore(o) { if (!o) return; offset = { x: o.x, y: o.y }; setFilt(real.x + offset.x, real.y + offset.y); }
+let hist = [], frz = null, downT = 0;
+function anchor(t) { let h = null; for (const e of hist) { if (e.t <= t) h = e; else break; } if (!h) return null; setFilt(h.x, h.y); offset = { x: filt.x - real.x, y: filt.y - real.y }; return h; }
+const det = new Det(P, {
+  freeze: t => { frz = anchor(t - 40); },
+  tap: t => { marks.push({ t, kind: 'tap' }); flash('#5fb346'); ripples.push({ x: filt.x, y: filt.y, t: performance.now() }); onClick(frz ? Math.hypot(real.x - frz.rx, real.y - frz.ry) : 0); },
+  rej: (t, d) => { rejN++; if (d.tap) { marks.push({ t, kind: 'rej' }); flash('#ff4d5e'); } },
+  down: (t, rampT) => { marks.push({ t, kind: 'down' }); flash('#5fb346'); anchor(rampT - 30); downT = t; onDown(); },
+  up: t => { marks.push({ t, kind: 'up' }); onUp(); if (t - downT < 300) { ripples.push({ x: filt.x, y: filt.y, t: performance.now() }); onClick(0, true); } },
+});
+const frozen = () => !!det.ev || !!det.pending || performance.now() - det.lastKey < det.guard();
+addEventListener('mousemove', e => {
+  const r = $('arena').getBoundingClientRect(), k = W / r.width, lock = locked();
+  const nx = lock ? real.x + e.movementX * k : (e.clientX - r.left) * k, ny = lock ? real.y + e.movementY * k : (e.clientY - r.top) * k;
+  rawPx += Math.abs(e.movementX) + Math.abs(e.movementY);
+  const dx = nx - real.x, dy = ny - real.y; real.x = nx; real.y = ny;
+  if (frozen()) offset = { x: filt.x - nx, y: filt.y - ny };
+  else {   // the harder the press, the slower the pointer: pressure makes the stick itself more sensitive
+    const q = samples.length ? samples[samples.length - 1] : { z: 0, F: 0 }, z = q.z - P.xt * q.F / 1000, knee = Math.max(P.zHold, 60), gn = z > knee ? clamp(knee / z, P.holdGain, 1) : 1;
+    setFilt(filt.x + dx * gn, filt.y + dy * gn); offset = { x: filt.x - nx, y: filt.y - ny };
+  }
+  const now = performance.now(); hist.push({ t: now, x: filt.x, y: filt.y, rx: real.x, ry: real.y }); while (hist.length && hist[0].t < now - 1500) hist.shift();
+  if (lock) { filt.x = clamp(filt.x, 0, W); filt.y = clamp(filt.y, 0, H); offset = { x: filt.x - nx, y: filt.y - ny }; }
+});
+// During a run the normal cursor is hidden: the orange cross is then the only cursor.
+const locked = () => document.pointerLockElement === $('arena');
+const lockCursor = () => { try { const p = $('arena').requestPointerLock(); p && p.catch && p.catch(() => {}); } catch (e) {} };
+document.addEventListener('pointerlockchange', () => { real.x = filt.x; real.y = filt.y; offset = { x: 0, y: 0 }; });
+$('arena').onclick = lockCursor;
+addEventListener('keydown', e => {
+  const t = performance.now(); det.key(t); if (rec) rec.k.push(Math.round(t));
+  if (typing) typeKey(e);
+});
+function onSample(s) {
+  const perf = performance.now(); tOff = Math.min(tOff + 0.02, perf - s.ms); const t = s.ms + tOff;
+  if (base === null) { warm.push(s.z); if (warm.length < 40) return; base = median(warm); }
+  const z = uv(s.z - base), F = Math.hypot(s.x, s.y);
+  samples.push({ t, z, F }); if (samples.length > 1500) samples.shift();
+  if (rec) rec.s.push([Math.round(t), Math.round(z * 10) / 10, Math.round(F)]);
+  if (!det.ev && Math.abs(z) < 60 && F < P.fOn / 2) base += (s.z - base) * 0.002;
+  det.sample(t, z, F);
+}
+
+// ---------- serial ----------
+async function open(port) {
+  try {
+    await port.open({ baudRate: 115200 }); await port.setSignals({ dataTerminalReady: true });
+    const w = port.writable.getWriter(); await w.write(new TextEncoder().encode('log 1\n')); w.releaseLock();
+    $('status').textContent = 'Connected.'; $('connect').hidden = true;
+    const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader(); let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read(); if (done) break;
+      buf += value; const lines = buf.split('\n'); buf = lines.pop();
+      for (const l of lines) {
+        const f = l.trim().split(','); if (f[0] !== 'S' || f.length !== 7) continue;
+        const n = f.slice(1).map(Number); if (n.some(Number.isNaN)) continue;
+        onSample({ ms: n[0], x: n[1], y: n[2], z: n[5] });
+      }
+    }
+  } catch (e) { $('status').textContent = 'Connection lost: ' + e.message; $('connect').hidden = false; }
+}
+$('connect').onclick = async () => { try { open(await navigator.serial.requestPort()); } catch (e) { $('status').textContent = 'No port chosen.'; } };
+if ('serial' in navigator) navigator.serial.getPorts().then(p => { if (p.length) open(p[0]); });
+else $('status').textContent = 'This browser has no Web Serial. Use Chrome or Edge.';
+
+// ---------- flow ----------
+let runId = 0;
+const say = (step, big, go) => { $('step').textContent = step; $('big').textContent = big; $('task').classList.toggle('go', !!go); };
+function wait(ms, id) { return new Promise((res, rej) => setTimeout(() => id === runId ? res() : rej('stop'), ms)); }
+async function timer(ms, id) { for (let left = ms; left > 0; left -= 250) { $('count').textContent = Math.ceil(left / 1000) + ' s'; await wait(Math.min(250, left), id); } $('count').textContent = ''; }
+async function ready(id) { for (let i = 3; i > 0; i--) { $('count').textContent = 'starting in ' + i; await wait(1000, id); } $('count').textContent = ''; }
+async function until(f, ms, id) { const end = performance.now() + ms; while (!f() && performance.now() < end) { $('count').textContent = Math.ceil((end - performance.now()) / 1000) + ' s'; await wait(80, id); } $('count').textContent = ''; }
+function stopAll() { if (locked()) document.exitPointerLock(); runId++; S = null; typing = null; rec = null; $('typebox').hidden = true; $('count').textContent = ''; }
+$('stop').onclick = () => { stopAll(); say('Stopped', 'Press Start to begin again.'); };
+$('free').onclick = () => { stopAll(); lockCursor(); offset = { x: 0, y: 0 }; say('Free play', 'Move, tap and press. The graph shows which taps are recognised.'); };
+$('full').onclick = () => run(true); $('onlytest').onclick = () => run(false);
+async function run(tune) {
+  stopAll(); const id = runId; document.activeElement.blur(); lockCursor(); $('results').innerHTML = '';
+  if (base === null) { say('No signal', 'No data from the stick yet. Connect to the left half first.'); return; }
+  try {
+    let tuneOut = null, recording = null;
+    if (tune) { recording = await record(id); tuneOut = autotune(recording); setP(tuneOut.best); showTune(tuneOut); say('Tuned', 'Settings filled in. The test starts in a moment.'); await timer(4000, id); }
+    const test = await runTest(id);
+    showTest(test); if (locked()) document.exitPointerLock();
+    say('Done', 'Results are below the graph. Use "Free play" to keep trying it out.');
+    fetch('/save', { method: 'POST', body: JSON.stringify({ kind: 'autotune', settings: P, tune: tuneOut && { def: tuneOut.def, tuned: tuneOut.tuned, before: tuneOut.before }, test, rec: recording }) })
+      .then(r => r.text()).then(t => $('saved').textContent = 'Saved: ' + t).catch(() => {});
+  } catch (e) { if (e !== 'stop') { say('Error', String(e)); throw e; } }
+}
+
+// ---------- 1. recording ----------
+const TAPS = 12, HOLDS = 4;
+const TYPE = 'the quick brown fox jumps over the lazy dog while we test that the pointer stays put and no clicks slip through during fast typing on this board'.split(' ');
+async function record(id) {
+  const r = { s: [], k: [], ph: [] };
+  const phase = async (name, step, text, body) => { say(step, text); await ready(id); const p = { name, t0: performance.now() }; r.ph.push(p); await body(); p.t1 = performance.now(); };
+  rec = r;
+  await phase('rest', 'Recording 1/6: rest', 'Hands OFF the keyboard.', () => timer(5000, id));
+  await phase('taps', 'Recording 2/6: taps', `Tap the stick briefly each time "TAP" appears (${TAPS} times).`, async () => {
+    for (let i = 1; i <= TAPS; i++) { say('Recording 2/6: taps', `TAP  (${i}/${TAPS})`, true); await wait(350, id); say('Recording 2/6: taps', `...  (${i}/${TAPS})`); await wait(850, id); }
+    await wait(400, id);
+  });
+  await phase('hold', 'Recording 3/6: pressing', `Press down, hold, and MOVE the pointer around meanwhile. Let go at "RELEASE" (${HOLDS} times).`, async () => {
+    for (let i = 1; i <= HOLDS; i++) { say('Recording 3/6: pressing', `PRESS and move around  (${i}/${HOLDS})`, true); await timer(3000, id); say('Recording 3/6: pressing', 'RELEASE'); await wait(1500, id); }
+  });
+  await phase('steer', 'Recording 4/6: steering', 'Just move the pointer around, fast and hard too. Do NOT tap or press.', () => timer(10000, id));
+  await phase('nudge', 'Recording 5/6: small corrections', 'Make short, small pointer movements: nudges in every direction. Do NOT tap.', () => timer(8000, id));
+  await phase('type', 'Recording 6/6: typing', 'Type the text at your normal speed. Do not touch the stick on purpose.', async () => { startTyping(); await timer(20000, id); typing = null; $('typebox').hidden = true; });
+  rec = null; return r;
+}
+
+// ---------- 2. tuning ----------
+function replay(Pp, r) {
+  const taps = [], press = [], d = new Det(Pp, { tap: t => taps.push(t), down: t => press.push({ t0: t, t1: Infinity }), up: t => { press[press.length - 1].t1 = t; } }); let ki = 0;
+  for (const [t, z, F] of r.s) { while (ki < r.k.length && r.k[ki] <= t) d.key(r.k[ki++]); d.sample(t, z, F); }
+  return { click: taps.concat(press.filter(p => p.t1 - p.t0 < 300).map(p => p.t0)), hold: press.filter(p => p.t1 - p.t0 >= 300).map(p => p.t0) };
+}
+function score(Pp, r) {
+  const o = replay(Pp, r), ph = n => r.ph.find(p => p.name === n), cnt = (a, n) => a.filter(t => t >= ph(n).t0 && t <= ph(n).t1 + 300).length;
+  const s = { tapOk: cnt(o.click, 'taps'), holdOk: cnt(o.hold, 'hold'), tapRest: cnt(o.click, 'rest'), tapHold: cnt(o.click, 'hold'), tapSteer: cnt(o.click, 'steer'), tapNudge: cnt(o.click, 'nudge'), tapType: cnt(o.click, 'type') };
+  s.falseTap = s.tapRest + s.tapHold + s.tapSteer + s.tapNudge + s.tapType; s.falseHold = o.hold.length - s.holdOk;
+  s.cost = Math.abs(s.tapOk - TAPS) + 2 * s.falseTap + 1.5 * Math.abs(s.holdOk - HOLDS) + 2 * s.falseHold;
+  return s;
+}
+function pick(cands, keys) {            // middle of the best region, not its edge
+  for (const k of keys) { const m = median(cands.map(c => c[k])); cands = cands.filter(c => c[k] === m); }
+  return cands[0];
+}
+function autotune(r) {
+  const before = { ...P }, def = score(DEF, r); let best = [], bc = 1e9;
+  const tryP = (c) => { const s = score({ ...before, ...c }, r).cost; if (s < bc - 1e-9) { bc = s; best = [c]; } else if (Math.abs(s - bc) < 1e-9) best.push(c); };
+  for (let zTap = 60; zTap <= 260; zTap += 10) for (const maxDur of [80, 110, 150]) for (const slew of [80000, 120000, 180000, 250000]) for (const keyMs of [100, 200, 300, 400]) tryP({ zTap, maxDur, slew, keyMs });
+  const a = pick(best, ['zTap', 'slew', 'maxDur']); a.keyMs = Math.min(...best.filter(c => c.zTap === a.zTap && c.maxDur === a.maxDur && c.slew === a.slew).map(c => c.keyMs));
+  best = []; bc = 1e9;
+  for (let zHold = 60; zHold <= 220; zHold += 10) for (const xt of [0.15, 0.3, 0.45]) for (const holdMs of [20, 40, 80]) for (const relMs of [60, 120])
+    tryP({ ...a, zHold, xt, zRel: Math.round(zHold * 0.5 / 5) * 5, holdMs, relMs });
+  const b = pick(best, ['zHold', 'xt', 'holdMs', 'relMs']), bestP = { ...before, ...b };
+  return { before, best: bestP, def, tuned: score(bestP, r) };
+}
+function showTune(o) {
+  const row = (l, k, good, fmt = v => v) => { const d = o.def[k], t = o.tuned[k], cls = Math.abs(t - good) < Math.abs(d - good) ? 'better' : Math.abs(t - good) > Math.abs(d - good) ? 'worse' : ''; return `<tr><td>${l}</td><td>${fmt(d)}</td><td class="${cls}">${fmt(t)}</td></tr>`; };
+  const keys = ['zTap', 'maxDur', 'slew', 'keyMs', 'zHold', 'xt', 'holdMs', 'zRel', 'relMs'];
+  $('results').innerHTML = `<h2>Tuning on your recording</h2><table><tr><th></th><th>Defaults</th><th>Tuned</th></tr>`
+    + row('Taps recognised', 'tapOk', TAPS, v => `${v} / ${TAPS}`) + row('Presses recognised', 'holdOk', HOLDS, v => `${v} / ${HOLDS}`)
+    + row('False taps at rest', 'tapRest', 0) + row('False taps while pressing', 'tapHold', 0) + row('False taps while steering', 'tapSteer', 0)
+    + row('False taps on small corrections', 'tapNudge', 0) + row('False taps while typing', 'tapType', 0) + row('False presses', 'falseHold', 0) + `</table>`
+    + `<table><tr><th>Setting</th><th>Was</th><th>Now</th></tr>` + keys.map(k => `<tr><td>${SPEC.find(s => s[0] === k)[1]}</td><td>${o.before[k]}</td><td>${o.best[k]} ${SPEC.find(s => s[0] === k)[5]}</td></tr>`).join('') + `</table><div id="testres"></div>`;
+}
+
+// ---------- 3. test ----------
+const WORDS = 'the pointer stays exactly where you left it while you tap the stick and nobody notices that the keys keep quietly clicking along'.split(' ');
+const rnd = (a, b) => a + Math.random() * (b - a);
+function newTarget() { S.tg = { x: rnd(60, W - 60), y: rnd(60, H - 60), r: 22, t: performance.now() }; }
+function newDrag() { S.box = { x: rnd(60, W / 2 - 120), y: rnd(60, H - 150), s: 84 }; S.zone = { x: rnd(W / 2 + 40, W - 230), y: rnd(30, H - 230), s: 190 }; S.grab = null; }
+function layoutWords() { const g = $('arena').getContext('2d'); g.font = '26px ui-monospace, Consolas, monospace'; S.words = []; let x = 40, y = 120; for (const w of WORDS) { const wd = g.measureText(w).width; if (x + wd > W - 40) { x = 40; y += 70; } S.words.push({ w, x, y, wd }); x += wd + 22; } }
+function newSel() { const a = Math.floor(rnd(0, WORDS.length - 5)); S.a = a; S.b = a + Math.floor(rnd(1, 4)); S.s0 = S.s1 = null; say('Test 3/4: selecting text', `PRESS on «${WORDS[S.a]}», hold, drag up to and including «${WORDS[S.b]}», let go.`); }
+const wordAt = () => S.words.findIndex(w => filt.x >= w.x - 11 && filt.x <= w.x + w.wd + 11 && filt.y >= w.y - 40 && filt.y <= w.y + 24);
+function onClick(jump, fromPress) {
+  if (!S) return;
+  if (S.type === 'doelen') { R.jumps.push(jump); if (Math.hypot(filt.x - S.tg.x, filt.y - S.tg.y) <= S.tg.r + 6) { R.hit++; R.times.push(performance.now() - S.tg.t); newTarget(); } else R.miss++; }
+  if (S.type === 'typen' && typing && typing.started && !fromPress) R.clicks++;
+}
+function onDown() {
+  if (!S) return;
+  if (S.type === 'slepen') { const b = S.box; if (filt.x >= b.x - 20 && filt.x <= b.x + b.s + 20 && filt.y >= b.y - 20 && filt.y <= b.y + b.s + 20) S.grab = { dx: filt.x - b.x, dy: filt.y - b.y }; }
+  if (S.type === 'tekst') { const i = wordAt(); S.s0 = S.s1 = i < 0 ? null : i; }
+  if (S.type === 'typen' && typing && typing.started) R.clicks++;
+}
+function onUp() {
+  if (!S) return;
+  if (S.type === 'slepen' && S.grab) { const b = S.box, z = S.zone, cx = b.x + b.s / 2, cy = b.y + b.s / 2; (cx > z.x && cx < z.x + z.s && cy > z.y && cy < z.y + z.s) ? R.dragOk++ : R.dragFail++; newDrag(); }
+  if (S.type === 'tekst' && S.s0 !== null) { (Math.min(S.s0, S.s1) === S.a && Math.max(S.s0, S.s1) === S.b) ? R.selOk++ : R.selFail++; newSel(); }
+}
+function startTyping() { typing = { pos: 0, err: 0, started: 0, text: [...TYPE].sort(() => Math.random() - .5).join(' ') }; $('typebox').hidden = false; drawType(); }
+function typeKey(e) {
+  const T = typing; if (e.key.length !== 1 || e.ctrlKey || e.altKey || e.metaKey || T.pos >= T.text.length) return;
+  e.preventDefault(); if (!T.started) { T.started = performance.now(); T.raw0 = rawPx; T.filt0 = filtPx; T.rej0 = rejN; }
+  if (e.key === T.text[T.pos]) { T.pos++; if (T.pos >= T.text.length) T.ended = performance.now(); } else T.err++;
+  drawType();
+}
+function drawType() { const t = typing.text, p = typing.pos; $('typebox').innerHTML = `<span class="done">${t.slice(0, p)}</span><span class="cur">${p < t.length ? t[p].replace(' ', '&nbsp;') : ''}</span>${t.slice(p + 1)}`; }
+async function runTest(id) {
+  R = { hit: 0, miss: 0, times: [], jumps: [], dragOk: 0, dragFail: 0, selOk: 0, selFail: 0, clicks: 0 }; offset = { x: 0, y: 0 };
+  say('Test 1/4: tap targets', 'Steer to the circle and TAP on it. 10 targets.'); await ready(id); S = { type: 'doelen' }; newTarget(); await until(() => R.hit >= 10, 60000, id);
+  say('Test 2/4: dragging', 'PRESS on the block, hold, drag it into the frame, let go. 3 times.'); S = null; await ready(id); S = { type: 'slepen' }; newDrag(); await until(() => R.dragOk + R.dragFail >= 3, 45000, id);
+  S = null; say('Test 3/4: selecting text', 'Next: select words by pressing and dragging. 3 times.'); await ready(id); S = { type: 'tekst' }; layoutWords(); newSel(); await until(() => R.selOk + R.selFail >= 3, 45000, id);
+  S = null; say('Test 4/4: typing', 'Type the text. Do not touch the stick on purpose.'); await ready(id); S = { type: 'typen' }; startTyping(); await until(() => typing.ended, 45000, id);
+  const T = typing, end = T.ended || performance.now(), min = T.started ? (end - T.started) / 60000 : 0; S = null; typing = null; $('typebox').hidden = true;
+  return { 'Targets hit (of 10)': R.hit, 'Taps beside the target': R.miss, 'Time per target (s)': +(avg(R.times) / 1000).toFixed(2), 'Pointer jump per tap without filter (px)': Math.round(avg(R.jumps)),
+    'Drags done (of 3)': R.dragOk, 'Drags failed': R.dragFail, 'Selections done (of 3)': R.selOk, 'Selections failed': R.selFail,
+    'Typing: words per minute': min ? Math.round(T.pos / 5 / min) : 0, 'Typing: false clicks': R.clicks, 'Typing: touches rejected': T.started ? rejN - T.rej0 : 0,
+    'Typing: pointer moved without filter (px)': T.started ? Math.round(rawPx - T.raw0) : 0, 'Typing: pointer moved with filter (px)': T.started ? Math.round(filtPx - T.filt0) : 0 };
+}
+const LOW = /beside|failed|false|moved with filter|Time per/;   // lower is better
+function showTest(t) {
+  const prev = JSON.parse(localStorage.getItem('atlas_tp_tuning_last') || 'null'); localStorage.setItem('atlas_tp_tuning_last', JSON.stringify(t));
+  let h = `<h2>Test</h2><table><tr><th></th>${prev ? '<th>Previous run</th>' : ''}<th>This run</th></tr>`;
+  for (const k in t) {
+    let cls = ''; if (prev && k in prev && !/without filter|rejected|words/.test(k) && prev[k] !== t[k]) cls = ((t[k] < prev[k]) === LOW.test(k)) ? 'better' : 'worse';
+    h += `<tr><td>${k}</td>${prev ? `<td>${prev[k] ?? ''}</td>` : ''}<td class="${cls}">${t[k]}</td></tr>`;
+  }
+  h += '</table><div class="hint">The pointer jump per tap with the filter is 0: the filter discards that movement.</div>';
+  ($('testres') || $('results')).innerHTML = h;
+}
+
+// ---------- drawing ----------
+function frame() {
+  requestAnimationFrame(frame); det.tick(performance.now());
+  const g = $('arena').getContext('2d'); g.setTransform(2, 0, 0, 2, 0, 0); g.clearRect(0, 0, W, H);
+  if (S && S.type === 'doelen' && S.tg) { g.fillStyle = '#ff632d'; g.beginPath(); g.arc(S.tg.x, S.tg.y, S.tg.r, 0, 7); g.fill(); g.fillStyle = '#9c9ea8'; g.font = '16px system-ui'; g.fillText(`${R.hit} / 10`, 12, 24); }
+  if (S && S.type === 'slepen') {
+    if (S.grab) { S.box.x = filt.x - S.grab.dx; S.box.y = filt.y - S.grab.dy; if (!det.down) S.grab = null; }
+    g.strokeStyle = '#5fb346'; g.lineWidth = 2; g.setLineDash([6, 6]); g.strokeRect(S.zone.x, S.zone.y, S.zone.s, S.zone.s); g.setLineDash([]);
+    g.fillStyle = S.grab ? '#ff632d' : '#666975'; g.fillRect(S.box.x, S.box.y, S.box.s, S.box.s);
+  }
+  if (S && S.type === 'tekst' && S.words) {
+    if (det.down && S.s0 !== null) { const i = wordAt(); if (i >= 0) S.s1 = i; }
+    g.font = '26px ui-monospace, Consolas, monospace';
+    S.words.forEach((w, i) => {
+      if (S.s0 !== null && det.down && i >= Math.min(S.s0, S.s1) && i <= Math.max(S.s0, S.s1)) { g.fillStyle = '#2b5fa8'; g.fillRect(w.x - 11, w.y - 30, w.wd + 22, 42); }
+      g.fillStyle = (i === S.a || i === S.b) ? '#ff632d' : '#f4f1ea'; g.fillText(w.w, w.x, w.y);
+    });
+  }
+  const now = performance.now(); ripples = ripples.filter(r => now - r.t < 500);
+  for (const r of ripples) { g.strokeStyle = `rgba(95,179,70,${1 - (now - r.t) / 500})`; g.lineWidth = 3; g.beginPath(); g.arc(r.x, r.y, 8 + (now - r.t) / 12, 0, 7); g.stroke(); }
+  g.strokeStyle = '#ff632d'; g.lineWidth = 3; g.beginPath(); g.moveTo(filt.x - 10, filt.y); g.lineTo(filt.x + 10, filt.y); g.moveTo(filt.x, filt.y - 10); g.lineTo(filt.x, filt.y + 10); g.stroke();
+  if (det.down) { g.fillStyle = '#ff632d'; g.beginPath(); g.arc(filt.x, filt.y, 6, 0, 7); g.fill(); }
+  plot();
+}
+function plot() {
+  const c = $('plot'), g = c.getContext('2d'), w = c.width, hh = c.height, now = performance.now(), span = 8000;
+  g.clearRect(0, 0, w, hh); const vis = samples.filter(s => s.t > now - span); if (vis.length < 2) return;
+  const hi = Math.max(500, P.zHold + 80), lo = -100, X = t => w - (now - t) / span * w, Yz = v => hh - (clamp(v, lo, hi) - lo) / (hi - lo) * hh, Yf = v => hh - Math.min(v, 1.2e6) / 1.2e6 * hh;
+  let d = null; for (const m of marks) { if (m.kind === 'down') d = m.t; if (m.kind === 'up' && d) { g.fillStyle = 'rgba(95,179,70,.25)'; g.fillRect(X(d), 0, X(m.t) - X(d), hh); d = null; } }
+  if (d && det.down) { g.fillStyle = 'rgba(95,179,70,.25)'; g.fillRect(X(d), 0, w - X(d), hh); }
+  g.setLineDash([8, 8]); g.lineWidth = 1;
+  for (const [v, col] of [[P.zTap, '#5fd0ff'], [P.zHold, '#5fb346']]) { g.strokeStyle = col; g.beginPath(); g.moveTo(0, Yz(v)); g.lineTo(w, Yz(v)); g.stroke(); }
+  g.strokeStyle = '#ff632d'; g.beginPath(); g.moveTo(0, Yf(P.fOn)); g.lineTo(w, Yf(P.fOn)); g.stroke(); g.setLineDash([]);
+  const line = (f, col, lw) => { g.strokeStyle = col; g.lineWidth = lw; g.beginPath(); vis.forEach((s, i) => i ? g.lineTo(X(s.t), f(s)) : g.moveTo(X(s.t), f(s))); g.stroke(); };
+  line(s => Yf(s.F), '#ff632d', 2); line(s => Yz(s.z), '#5fd0ff', 3);
+  for (const m of marks) { if (m.t < now - span || (m.kind !== 'tap' && m.kind !== 'rej')) continue; g.strokeStyle = m.kind === 'tap' ? '#5fb346' : '#ff4d5e'; g.lineWidth = 4; g.beginPath(); g.moveTo(X(m.t), 0); g.lineTo(X(m.t), hh); g.stroke(); }
+  if (marks.length > 400) marks.splice(0, 200);
+}
+requestAnimationFrame(frame);
+</script>
+</html>

@@ -7,19 +7,28 @@
 
 * Atlas
 
-34-key split ergonomic keyboard with trackpoint. Per-half XIAO nRF52840 Plus,
-BLE split, ZMK firmware, Choc V2 hotswap, 20 × 17 mm column stagger.
+34-key split ergonomic keyboard with a trackpoint on each half. Per-half XIAO
+nRF52840 Plus, BLE split, ZMK firmware, Choc V2 hotswap, 20 × 17 mm column
+stagger.
+
+- *Tap to click.* A short tap on a stick is a left click, and the pointer
+  stays where it was.
+- *Press and drag.* Press down on a stick and steer to drag; let go to drop.
+- *Hands stay on the home row.* The sticks are ignored for a moment after a
+  key press, so typing does not move the pointer or click.
 
 ** Status (December 2026)
 
-The first 5 PCBs (v4.3) have arrived. Keys and both trackpoints work on them;
-battery, Bluetooth to the host and sleep are still to be tested.
+The first 5 PCBs (v4.3) have arrived. Keys and both trackpoints work on them,
+with tap to click and press and drag on both sticks; battery, Bluetooth to the
+host and sleep are still to be tested.
 
 ** Repository
 
 | =cad/=                    | Parts to print or mill, per half: housing, switch plate, bottom plate, trackpoint spacer. See =cad/README.org= |
 | =pcb/=                    | KiCad boards v4.3: =atlas-left=, =atlas-right= and =atlas-panel= (both halves, as ordered); STEP models in =pcb/export/= |
 | =firmware/ble/=           | ZMK workspace, BLE split: shields =atlas= (the PCB; 4×5 col2row diode matrix, ADS1220 trackpoints) and =old_prototype= (breakout prototype) |
+| =firmware/ble/tools/trackpoint-tuning/= | Browser tool that records your taps and presses, finds the thresholds for them and tests the result |
 | =firmware/esb/=           | The same two shields with the halves on Enhanced ShockBurst to a USB dongle |
 | =images/=, =nix/=         | Photo, keymap drawing and the keymap-drawer setup |
 | =licenses/=               | License texts, see below |
@@ -42,6 +51,25 @@ Stick up, ribbon to the left, contacts far → near:
 
 The right half's stick is turned 180°, so its J1 order is reversed.
 Verified with a multimeter on the real stick (October 2026).
+
+** Tap and press on the stick
+
+Besides its two force outputs, the firmware reads the voltage across the whole
+stick. The stick is fed with a constant current, so pressing down on it changes
+that voltage: a third reading from the same ADC, no extra parts.
+
+- A tap shows as a jump of the sideways force within one sample together with
+  a pressure peak, gone again within about 0.1 s. The pointer is held still
+  from the jump itself, so the tap does not move it.
+- A press is pressure that stays. The left button goes down where the press
+  began and comes up when the stick is let go. The harder the press, the
+  slower the pointer.
+- The rest position adjusts itself while the stick lies still, so a touch at
+  power-up does not leave the pointer creeping.
+
+The thresholds are in =firmware/ble/atlas-tp-curve/src/tp_curve.c=. They were
+found on one left stick; =firmware/ble/tools/trackpoint-tuning/= finds them for
+yours.
 
 ** Mouse layer
 
