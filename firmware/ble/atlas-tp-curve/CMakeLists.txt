@@ -1,4 +1,5 @@
 if(CONFIG_ATLAS_TP_CURVE)
   zephyr_library()
   zephyr_library_sources(src/tp_curve.c)
+  zephyr_library_include_directories(${APPLICATION_SOURCE_DIR}/include)
 endif()

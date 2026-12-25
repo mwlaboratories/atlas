@@ -6,6 +6,9 @@
 #   ./build-firmware.sh                  # old_prototype (the breakout PCB)
 #   ./build-firmware.sh atlas            # the v4.x PCB
 #   ADS1220=1 ./build-firmware.sh atlas  # v4.x PCB with the ADS1220 trackpoints
+#   ADS1220=1 TP_LAB=1 ./build-firmware.sh atlas   # same, and the left half sends
+#                                        # stick readings over USB serial for
+#                                        # tools/trackpoint-tuning
 #
 # Out: firmware/<keyboard>_{left,right}.uf2.
 #
@@ -31,8 +34,9 @@ if [ "$ads1220" = 1 ]; then
   # half; the shared part is ads1220.dtsi) from config/boards/shields/atlas/.
   # Drivers: ads1220-zephyr-module + analog-axis-hires-input-zephyr-module in
   # west.yml. Register values: our bench proof, tag bench/ads1220.
-  # The left half's force curve is our own module, atlas-tp-curve/ next to this
-  # script; the build only uses it where the devicetree has an atlas,tp-curve node.
+  # The force curve, tap and press are our own module, atlas-tp-curve/ next to
+  # this script; the build only uses it where the devicetree has an
+  # atlas,tp-curve node.
   if [ "$kb" != atlas ]; then
     echo "ADS1220=1: only the atlas PCB carries an ADS1220, not '$kb'" >&2
     exit 1
@@ -40,7 +44,7 @@ if [ "$ads1220" = 1 ]; then
 fi
 
 nix develop -c bash -euo pipefail -c '
-  kb="$1"; ads1220="$2"
+  kb="$1"; ads1220="$2"; lab="$3"
   export ZEPHYR_BASE="$PWD/zephyr"
   [ -d .west ] || west init -l config   # fresh clone: make this a west workspace
   west update    # fetch zmk, zmk-raw-hid, zmk-strata, the trackpoint drivers
@@ -53,10 +57,13 @@ nix develop -c bash -euo pipefail -c '
       extra=("-DEXTRA_CONF_FILE=$dir/ads1220.conf"
              "-DEXTRA_DTC_OVERLAY_FILE=$dir/ads1220_$part.overlay"
              "-DZMK_EXTRA_MODULES=$PWD/atlas-tp-curve")
+      if [ "$lab" = 1 ] && [ "$part" = left ]; then
+        extra+=(-DCONFIG_ATLAS_TP_CURVE_LAB=y -DCONFIG_UART_INTERRUPT_DRIVEN=y)
+      fi
     fi
     west build -p -s zmk/app -b "xiao_ble//zmk" -d "build/${kb}_$part" -- \
       -DSHIELD="${kb}_$part" -DZMK_CONFIG="$PWD/config" "${extra[@]}"
     cp "build/${kb}_$part/zephyr/zmk.uf2" "firmware/${kb}_$part.uf2"
   done
-' _ "$kb" "$ads1220"
+' _ "$kb" "$ads1220" "${TP_LAB:-0}"
 echo "→ firmware/${kb}_{left,right}.uf2"

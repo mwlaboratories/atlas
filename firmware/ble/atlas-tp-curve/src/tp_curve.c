@@ -3,6 +3,9 @@
  *
  * zero (once, at boot) -> smoothing -> round deadzone -> speed curve
  * -> brake on release -> whole pixels, remainder carried.
+ *
+ * With a pressure channel (io-channels) the stick is also a button:
+ * a tap is a click, pressing down holds the button for dragging.
  */
 #define DT_DRV_COMPAT atlas_tp_curve
 
@@ -11,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <zephyr/device.h>
+#include <zephyr/drivers/adc.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/input/input.h>
 #include <zephyr/kernel.h>
@@ -37,6 +41,9 @@ static struct params {
 	/* mode 2: speed v[i] at force f[i], straight lines on a log-log scale.
 	 * After IBM's TrackPoint: a slow, nearly flat part for aiming, then steep. */
 	float f[6], v[6];
+	/* pressure: 0/1, uV, ms, counts per sample, counts, uV, uV per 1000 counts, ms, uV, ms, factor, ms, ms */
+	float tap, ztap, tdur, slew, fon, zhold, xt, hms, zrel, rms, hgain, kms, kwait;
+	float az, azt; /* re-zero when the force stays within az counts for azt ms; az 0 = off */
 } P = {
 	/* tuned on the left half with the 3D-printed extender; after a hard push up
 	 * to ~16000 counts stay behind, so doff sits just above that */
@@ -45,6 +52,11 @@ static struct params {
 	/* found with an aiming test on the left stick, preferred blind over mode 1 */
 	.f = {18000, 30000, 79500, 300000, 500000, 700000},
 	.v = {6.1f, 16.9f, 34.6f, 740, 1004, 3594},
+	/* from a recorded session on the left stick: 12 of 12 taps and 4 of 4 presses
+	 * found, none while steering, nudging or typing */
+	.tap = 1, .ztap = 80, .tdur = 110, .slew = 80000, .fon = 40000, .zhold = 100, .xt = 0.3f,
+	.hms = 40, .zrel = 50, .rms = 60, .hgain = 0.35f, .kms = 100, .kwait = 40,
+	.az = 8000, .azt = 3000,
 };
 
 static const struct { const char *name; float *v; } names[] = {
@@ -53,9 +65,12 @@ static const struct { const char *name; float *v; } names[] = {
 	{"vmax", &P.vmax}, {"brake", &P.brake}, {"boost", &P.boost}, {"hold", &P.hold},
 	{"f0", &P.f[0]}, {"f1", &P.f[1]}, {"f2", &P.f[2]}, {"f3", &P.f[3]}, {"f4", &P.f[4]}, {"f5", &P.f[5]},
 	{"v0", &P.v[0]}, {"v1", &P.v[1]}, {"v2", &P.v[2]}, {"v3", &P.v[3]}, {"v4", &P.v[4]}, {"v5", &P.v[5]},
+	{"tap", &P.tap}, {"ztap", &P.ztap}, {"tdur", &P.tdur}, {"slew", &P.slew}, {"fon", &P.fon},
+	{"zhold", &P.zhold}, {"xt", &P.xt}, {"hms", &P.hms}, {"zrel", &P.zrel}, {"rms", &P.rms},
+	{"hgain", &P.hgain}, {"kms", &P.kms}, {"kwait", &P.kwait}, {"az", &P.az}, {"azt", &P.azt},
 };
 
-struct telemetry { uint32_t ms; int32_t x, y; int16_t dx, dy; };
+struct telemetry { uint32_t ms; int32_t x, y; int16_t dx, dy; int32_t z; };
 
 static const struct device *const source = DEVICE_DT_GET(DT_INST_PHANDLE(0, source));
 static const struct device *self;
@@ -76,6 +91,221 @@ static struct {
 #ifdef CONFIG_ATLAS_TP_CURVE_LAB
 K_MSGQ_DEFINE(tele_q, sizeof(struct telemetry), 32, 4);
 static atomic_t log_on;
+#endif
+
+#if DT_INST_NODE_HAS_PROP(0, io_channels)
+/*
+ * Downward pressure. The stick is fed with a constant current, so pressing on
+ * it changes the voltage across it. AIN2 sits at half of that voltage; here it
+ * is read against ground with the internal 2.048 V reference (against
+ * REFP0/REFN0 it would cancel out). Raw counts, 2^23 = full scale.
+ *
+ * Tap:   the sideways force jumps within one sample, with a pressure peak in
+ *        that sample or the one before (a quick start of steering has the jump
+ *        but not the pressure), and is gone again within tdur. The pointer
+ *        is held still from the jump itself, so a tap does not move it.
+ * Press: pressure, less a share of the sideways force (pushing sideways also
+ *        raises it), stays above zhold. Button down until the stick is let go.
+ *        The harder the press, the slower the pointer.
+ * Keys:  for a moment after a key press the stick is ignored.
+ */
+#define HAS_Z 1
+#define UV (2.048e6f / 8388608.0f)
+
+#include <zmk/event_manager.h>
+#include <zmk/events/position_state_changed.h>
+#include <zmk/keymap.h>
+
+static const struct adc_dt_spec zch = ADC_DT_SPEC_INST_GET(0);
+static volatile uint32_t key_ms, key_prev_ms;
+static volatile bool key_seen;
+
+static struct {
+	int ncal;
+	int64_t sum;
+	int32_t raw;
+	float base, noise, prev_f, prev_z;
+	bool ev, ev_typing, pend, pend_tap, down, btn, p_on, r_on, rel_on;
+	uint32_t ev_t0, ev_last, pend_due, p_since, r_since, rel_since, down_ms, idle_since, click_up;
+	float ev_peak;
+} T = {.noise = 15};
+
+/* Typing only: on the mouse and scroll layers the keys are mouse buttons. */
+static int key_listener(const zmk_event_t *eh)
+{
+	const struct zmk_position_state_changed *ev = as_zmk_position_state_changed(eh);
+
+	bool typing_layer = true;
+
+#if !IS_ENABLED(CONFIG_ZMK_SPLIT) || IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+	typing_layer = zmk_keymap_highest_layer_active() < 5;
+#endif
+	if (ev && ev->state && typing_layer) {
+		key_prev_ms = key_ms;
+		key_ms = k_uptime_get_32();
+		key_seen = true;
+	}
+	return ZMK_EV_EVENT_BUBBLE;
+}
+ZMK_LISTENER(tp_curve_keys, key_listener);
+ZMK_SUBSCRIPTION(tp_curve_keys, zmk_position_state_changed);
+
+static int32_t read_z(void)
+{
+	int32_t buf = 0;
+	struct adc_sequence seq = {.buffer = &buf, .buffer_size = sizeof(buf)};
+
+	if (adc_channel_setup_dt(&zch) < 0) {
+		return 0;
+	}
+	adc_sequence_init_dt(&zch, &seq);
+	if (adc_read(zch.dev, &seq) < 0) {
+		return 0;
+	}
+	return buf;
+}
+
+static void button(bool on)
+{
+	if (T.btn != on) {
+		T.btn = on;
+		input_report_key(self, INPUT_BTN_0, on, true, K_NO_WAIT);
+	}
+}
+
+/* true: no pointer movement for this sample. gain: pointer speed factor. */
+static bool z_step(float x, float y, uint32_t ms, float *gain)
+{
+	int32_t raw = T.raw;
+
+	*gain = 1;
+	if (T.ncal < CAL) {
+		T.sum += raw;
+		if (++T.ncal == CAL) {
+			T.base = (float)(T.sum / CAL);
+		}
+		return false;
+	}
+
+	float z = (raw - T.base) * UV, F = hypotf(x, y);
+	float zt = fmaxf(P.ztap, 5 * T.noise), zc = z - P.xt * F * 0.001f;
+	float dF = F - T.prev_f, pz = T.prev_z;
+	/* in a run of keys ignore the stick longer than after a single one */
+	float guard = P.kms * (key_ms - key_prev_ms < 700 ? 1.5f : 0.6f);
+	bool typing = key_seen && ms - key_ms < (uint32_t)guard;
+	bool mute = typing;
+
+	T.prev_f = F;
+	T.prev_z = z;
+
+	if (T.click_up && ms >= T.click_up) {
+		T.click_up = 0;
+		if (!T.down) {
+			button(false);
+		}
+	}
+	if (T.pend && typing) {
+		T.pend = false; /* it was a key press that shook the stick */
+	}
+	if (T.pend && ms >= T.pend_due) {
+		T.pend = false;
+		if (T.pend_tap && !T.down) {
+			button(true);
+			T.click_up = ms + 30;
+		}
+	}
+
+	if (!T.ev && !T.down && F < P.fon && z < zt) {
+		T.noise += (fabsf(z) - T.noise) * 0.01f; /* the tap threshold rises with the noise */
+		if (fabsf(z) < 60 && F < P.fon / 2) {
+			T.base += (raw - T.base) * 0.002f; /* slow drift */
+		}
+	}
+
+	if (!T.ev && !T.down && dF > P.slew && fmaxf(z, pz) >= zt) {
+		T.ev = true;
+		T.ev_typing = typing;
+		T.ev_t0 = T.ev_last = ms;
+		T.ev_peak = fmaxf(z, pz);
+	}
+	if (T.ev) {
+		bool active = F > P.fon || z > zt;
+
+		T.ev_peak = fmaxf(T.ev_peak, z);
+		if (active) {
+			T.ev_last = ms;
+		}
+		if (!active && ms - T.ev_last >= 25) {
+			T.ev = false;
+			if (!T.ev_typing && !typing) {
+				T.pend = true;
+				T.pend_tap = T.ev_peak >= zt && T.ev_last - T.ev_t0 + 10 <= (uint32_t)P.tdur;
+				T.pend_due = ms + (uint32_t)P.kwait;
+			}
+		} else if (ms - T.ev_t0 > (uint32_t)P.tdur) {
+			T.ev = false; /* too long for a tap: carry on */
+		}
+		return true;
+	}
+
+	if (!T.down) {
+		if (zc > P.zhold) {
+			if (!T.p_on) {
+				T.p_on = true;
+				T.p_since = ms;
+			}
+			if (ms - T.p_since >= (uint32_t)P.hms && !typing) {
+				T.down = true;
+				T.rel_on = false;
+				T.down_ms = T.idle_since = ms;
+				button(true);
+			}
+		} else {
+			T.p_on = false;
+		}
+		/* hold still while the press builds up, so it lands where it was aimed */
+		if (zc > 0.7f * P.zhold) {
+			if (!T.r_on) {
+				T.r_on = true;
+				T.r_since = ms;
+			}
+			if (ms - T.r_since < 100) {
+				mute = true;
+			}
+		} else {
+			T.r_on = false;
+		}
+	} else {
+		bool rest = F < P.fon;
+
+		if (!rest) {
+			T.idle_since = ms;
+		}
+		if (zc < P.zrel && rest) {
+			if (!T.rel_on) {
+				T.rel_on = true;
+				T.rel_since = ms;
+			}
+		} else {
+			T.rel_on = false;
+		}
+		/* let go, or 10 s down without steering: then the zero has drifted */
+		if ((T.rel_on && ms - T.rel_since >= (uint32_t)P.rms) || ms - T.idle_since > 10000) {
+			if (!T.rel_on) {
+				T.base = raw;
+			}
+			T.down = T.p_on = T.r_on = T.rel_on = false;
+			button(false);
+		}
+	}
+
+	float knee = fmaxf(P.zhold, 60.0f);
+
+	if (zc > knee) {
+		*gain = CLAMP(knee / zc, P.hgain, 1.0f);
+	}
+	return mute || T.pend;
+}
 #endif
 
 static float lp(float fc, float dt)
@@ -180,6 +410,51 @@ static void step(float x, float y, float dt, uint32_t ms, float v[2])
 	v[1] = s * uy;
 }
 
+/*
+ * The zero is taken at boot, and a touch at that moment or a slow drift leaves
+ * a rest force that makes the pointer creep. A hand never holds the stick this
+ * still: when the force stays within az counts for azt ms, that is the new zero.
+ */
+static void auto_zero(uint32_t ms, bool busy)
+{
+	static struct {
+		float mn[2], mx[2], sum[2];
+		int n;
+		uint32_t t0;
+	} A;
+
+	if (busy || P.az < 1 || hypotf(S.f[0], S.f[1]) > 80000.0f) {
+		A.n = 0;
+		return;
+	}
+	if (!A.n) {
+		for (int i = 0; i < 2; i++) {
+			A.mn[i] = A.mx[i] = S.f[i];
+			A.sum[i] = 0;
+		}
+		A.t0 = ms;
+	}
+	for (int i = 0; i < 2; i++) {
+		A.mn[i] = fminf(A.mn[i], S.f[i]);
+		A.mx[i] = fmaxf(A.mx[i], S.f[i]);
+		A.sum[i] += S.f[i];
+	}
+	A.n++;
+	if (A.mx[0] - A.mn[0] > P.az || A.mx[1] - A.mn[1] > P.az) {
+		A.n = 0;
+		return;
+	}
+	if (ms - A.t0 >= (uint32_t)P.azt) {
+		for (int i = 0; i < 2; i++) {
+			float m = A.sum[i] / A.n;
+
+			S.zero[1 - i] += m; /* f[0] is x = raw[1], f[1] is y = raw[0] */
+			S.f[i] -= m;
+		}
+		A.n = 0;
+	}
+}
+
 /* Called from the sampling thread for every axis, with that driver's lock held. */
 static void raw_cb(const struct device *dev, int ch, int32_t raw)
 {
@@ -214,6 +489,36 @@ static void raw_cb(const struct device *dev, int ch, int32_t raw)
 	dt = CLAMP(dt, 0.001f, 0.05f);
 	step(x, y, dt, ms, v);
 
+	bool busy = false;
+
+#ifdef HAS_Z
+	busy = T.down || T.ev;
+#endif
+	auto_zero(ms, busy);
+
+#ifdef HAS_Z
+	bool want_z = P.tap > 0.5f;
+
+#ifdef CONFIG_ATLAS_TP_CURVE_LAB
+	want_z = want_z || atomic_get(&log_on);
+#endif
+	if (want_z) {
+		float gain;
+
+		/* the axis driver sets its own channels up again before each read */
+		T.raw = read_z();
+		if (P.tap > 0.5f) {
+			if (z_step(x, y, ms, &gain)) {
+				v[0] = v[1] = 0;
+				S.acc[0] = S.acc[1] = 0;
+			} else {
+				v[0] *= gain;
+				v[1] *= gain;
+			}
+		}
+	}
+#endif
+
 	S.acc[0] += v[0] * dt;
 	S.acc[1] += v[1] * dt;
 	int dx = (int)S.acc[0], dy = (int)S.acc[1];
@@ -231,7 +536,11 @@ static void raw_cb(const struct device *dev, int ch, int32_t raw)
 
 #ifdef CONFIG_ATLAS_TP_CURVE_LAB
 	if (atomic_get(&log_on)) {
-		struct telemetry t = {ms, (int32_t)x, (int32_t)y, dx, dy};
+		struct telemetry t = {ms, (int32_t)x, (int32_t)y, dx, dy, 0};
+
+#ifdef HAS_Z
+		t.z = T.raw;
+#endif
 
 		k_msgq_put(&tele_q, &t, K_NO_WAIT);
 	}
@@ -304,7 +613,7 @@ static void command(char *line)
 
 static void lab_thread(void *a, void *b, void *c)
 {
-	char line[40], out[64], ch;
+	char line[40], out[96], ch;
 	int n = 0;
 	struct telemetry t;
 
@@ -312,8 +621,8 @@ static void lab_thread(void *a, void *b, void *c)
 	uart_irq_rx_enable(uart);
 	while (true) {
 		if (k_msgq_get(&tele_q, &t, K_MSEC(20)) == 0) {
-			put(out, snprintf(out, sizeof(out), "S,%u,%d,%d,%d,%d\n", t.ms, (int)t.x,
-					  (int)t.y, t.dx, t.dy));
+			put(out, snprintf(out, sizeof(out), "S,%u,%d,%d,%d,%d,%d\n", t.ms, (int)t.x,
+					  (int)t.y, t.dx, t.dy, (int)t.z));
 		}
 		while (k_msgq_get(&rx_q, &ch, K_NO_WAIT) == 0) {
 			if (ch == '\n' || ch == '\r') {

@@ -6,3 +6,6 @@ properties:
     type: phandle
     required: true
     description: analog-axis-hires device; axis 0 is Y, axis 1 is X
+  io-channels:
+    type: phandle-array
+    description: ADC channel that reads the stick's supply voltage (downward pressure). With it a tap on the stick is a click and pressing down holds the button.

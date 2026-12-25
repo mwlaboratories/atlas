@@ -32,14 +32,33 @@
     drdy-gpios = <&xiao_d 0 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
 };
 
-/* 125 Hz; after 30 s of rest 25 Hz, as on the left half */
+/* A steady rate: a tap is over in about 50 ms, so it has to be caught at full
+ * speed. With the pressure reading added this comes to about 96 samples/s. */
 &trackpoint {
-    poll-period-downshift-ms = <8 30000 40>;
+    poll-period-downshift-ms = <8>;
 };
 
 &ads1220 {
     channel@0 { zephyr,acquisition-time = <330>; };   /* SPS */
     channel@1 { zephyr,acquisition-time = <330>; };
+
+    /*
+     * Downward pressure, for tap and press on the stick (atlas-tp-curve). The
+     * stick is fed with a constant current, so pressing on it changes the
+     * voltage across it. AIN2 is at half that voltage; it is read against
+     * ground with the internal 2.048 V reference, because against
+     * REFP0/REFN0 the change would cancel out.
+     */
+    channel@2 {
+        reg = <2>;
+        zephyr,resolution = <24>;
+        zephyr,gain = "ADC_GAIN_2";               /* AIN2 is at most 0.6 V */
+        zephyr,reference = "ADC_REF_INTERNAL";
+        zephyr,acquisition-time = <330>;
+        zephyr,input-positive = <2>;              /* AIN2 */
+        zephyr,input-negative = <4>;              /* AVSS */
+        zephyr,current-source-pin = [05 00];      /* IDAC1 -> REFP0 stays on */
+    };
 };
 
 /*
@@ -68,6 +87,7 @@
     tp_curve: tp_curve {
         compatible = "atlas,tp-curve";
         source = <&trackpoint>;
+        io-channels = <&ads1220 2>;   /* downward pressure: tap and press */
     };
 
     /* Pointer events to the left half (the central) over the BLE split; the
