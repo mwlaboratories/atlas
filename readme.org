@@ -19,9 +19,11 @@ stagger.
 
 ** Status (December 2026)
 
-The first 5 PCBs (v4.3) have arrived. Keys and both trackpoints work on them,
-with tap to click and press and drag on both sticks; battery, Bluetooth to the
-host and sleep are still to be tested.
+The first 5 PCBs (v4.3) have arrived. The keys and both trackpoints work. You
+can tap to click or press and drag with either stick. We soldered a battery
+into each half, and Atlas now runs on battery power and connects to the
+computer over Bluetooth. Each half reports its own battery level. We haven’t
+tested sleep yet.
 
 ** Repository
 
