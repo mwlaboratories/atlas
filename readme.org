@@ -52,6 +52,12 @@ Host <--USB-- Dongle (central) <--ESB-- Left  (peripheral + trackpoint)
                                <--ESB-- Right (peripheral + trackpoint)
 #+end_example
 
+How often the pointer can move:
+
+| Stick | The firmware reads each stick 125 times per second, in both builds |
+| BLE   | A BLE link passes at most 133 reports per second (7.5 ms connection interval), and only if the host grants that interval. The left stick crosses one link, the right stick two |
+| ESB   | The dongle is a USB device, which a host can poll up to 1000 times per second. Not measured on the v4.3 PCBs yet |
+
 ** Trackpoint wiring
 
 Bare strain-gauge stick, read by an ADS1220 per half.
