@@ -34,8 +34,22 @@ host and sleep are still to be tested.
 
 ** Architecture
 
+There are two firmware builds, one per radio link between the halves.
+
+=firmware/ble/=: the left half is the central. It runs the keymap and talks to
+the host; the right half reaches it over BLE.
+
 #+begin_example
-Host <--BLE-- Left (central + trackpoint) <--BLE-- Right (peripheral)
+Host <--BLE or USB-- Left (central + trackpoint) <--BLE-- Right (peripheral + trackpoint)
+#+end_example
+
+=firmware/esb/=: a USB dongle is the central and runs the keymap. Both halves
+are peripherals and reach it over Enhanced ShockBurst. They pair to the dongle
+by address, with no bonding step.
+
+#+begin_example
+Host <--USB-- Dongle (central) <--ESB-- Left  (peripheral + trackpoint)
+                               <--ESB-- Right (peripheral + trackpoint)
 #+end_example
 
 ** Trackpoint wiring

@@ -8,7 +8,7 @@
 #   ADS1220=1 ./build-firmware.sh atlas  # v4.x PCB with the ADS1220 trackpoints
 #   ADS1220=1 TP_LAB=1 ./build-firmware.sh atlas   # same, and the left half sends
 #                                        # stick readings over USB serial for
-#                                        # tools/trackpoint-tuning
+#                                        # a tuning program
 #
 # Out: firmware/<keyboard>_{left,right}.uf2.
 #
