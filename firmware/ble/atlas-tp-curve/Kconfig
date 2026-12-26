@@ -7,3 +7,8 @@ config ATLAS_TP_CURVE_LAB
 	bool "Live tuning and stick telemetry over USB serial (no keystrokes)"
 	depends on ATLAS_TP_CURVE && UART_INTERRUPT_DRIVEN
 	select UART_LINE_CTRL
+
+config ATLAS_TP_GUARD
+	bool "Typing guard for the other half's stick (input processor)"
+	default y
+	depends on DT_HAS_ATLAS_TP_GUARD_ENABLED

@@ -6,9 +6,9 @@
 #   ./build-firmware.sh                  # old_prototype (the breakout PCB)
 #   ./build-firmware.sh atlas            # the v4.x PCB
 #   ADS1220=1 ./build-firmware.sh atlas  # v4.x PCB with the ADS1220 trackpoints
-#   ADS1220=1 TP_LAB=1 ./build-firmware.sh atlas   # same, and the left half sends
-#                                        # stick readings over USB serial for
-#                                        # a tuning program
+#   ADS1220=1 TP_LAB=1 ./build-firmware.sh atlas   # same, and each half sends
+#                                        # stick readings over its own USB
+#                                        # serial port for a tuning program
 #
 # Out: firmware/<keyboard>_{left,right}.uf2.
 #
@@ -57,7 +57,7 @@ nix develop -c bash -euo pipefail -c '
       extra=("-DEXTRA_CONF_FILE=$dir/ads1220.conf"
              "-DEXTRA_DTC_OVERLAY_FILE=$dir/ads1220_$part.overlay"
              "-DZMK_EXTRA_MODULES=$PWD/atlas-tp-curve")
-      if [ "$lab" = 1 ] && [ "$part" = left ]; then
+      if [ "$lab" = 1 ]; then
         extra+=(-DCONFIG_ATLAS_TP_CURVE_LAB=y -DCONFIG_UART_INTERRUPT_DRIVEN=y)
       fi
     fi

@@ -1,5 +1,6 @@
-if(CONFIG_ATLAS_TP_CURVE)
+if(CONFIG_ATLAS_TP_CURVE OR CONFIG_ATLAS_TP_GUARD)
   zephyr_library()
-  zephyr_library_sources(src/tp_curve.c)
+  zephyr_library_sources_ifdef(CONFIG_ATLAS_TP_CURVE src/tp_curve.c)
+  zephyr_library_sources_ifdef(CONFIG_ATLAS_TP_GUARD src/tp_guard.c)
   zephyr_library_include_directories(${APPLICATION_SOURCE_DIR}/include)
 endif()

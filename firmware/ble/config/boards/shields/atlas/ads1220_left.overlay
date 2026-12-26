@@ -53,6 +53,11 @@
         map = <INPUT_REL_X INPUT_REL_HWHEEL>, <INPUT_REL_Y INPUT_REL_WHEEL>;
     };
 
+    tp_guard: tp_guard {
+        compatible = "atlas,tp-guard";
+        #input-processor-cells = <1>;
+    };
+
     tp_curve: tp_curve {
         compatible = "atlas,tp-curve";
         source = <&trackpoint>;
@@ -83,7 +88,8 @@
     trackpoint_right_listener {
         compatible = "zmk,input-listener";
         device = <&trackpoint_right>;
-        input-processors = <&zip_xy_scaler 1 2>, <&zip_temp_layer 5 1000>;
+        /* the right half does not see this half's keys: typing guard here */
+        input-processors = <&tp_guard 100>, <&zip_xy_scaler 1 2>, <&zip_temp_layer 5 1000>;
 
         scroll {
             layers = <6>;
@@ -98,14 +104,15 @@
 };
 
 /* A steady rate: a tap is over in about 50 ms, so it has to be caught at full
- * speed. With the pressure reading added this comes to about 96 samples/s. */
+ * speed. One round is two fast readings for the direction and a slower,
+ * quieter one for the pressure: about 6.5 ms, so 8 ms (125 samples/s) holds. */
 &trackpoint {
     poll-period-downshift-ms = <8>;
 };
 
 &ads1220 {
-    channel@0 { zephyr,acquisition-time = <330>; };   /* SPS */
-    channel@1 { zephyr,acquisition-time = <330>; };
+    channel@0 { zephyr,acquisition-time = <1000>; };   /* SPS */
+    channel@1 { zephyr,acquisition-time = <1000>; };
 
     /*
      * Downward pressure, for tap and press on the stick (atlas-tp-curve). The

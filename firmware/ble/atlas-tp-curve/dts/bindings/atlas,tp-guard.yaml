@@ -1,0 +1,8 @@
+description: |
+  Input processor for the central: drops pointer movement and clicks from a
+  stick while keys are being typed. For the stick on the other half, which
+  cannot see this half's keys. Parameter: time in ms after a key.
+
+compatible: "atlas,tp-guard"
+
+include: ip_one_param.yaml

@@ -16,8 +16,13 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/adc.h>
 #include <zephyr/drivers/uart.h>
+#include <zephyr/sys/reboot.h>
+#if IS_ENABLED(CONFIG_RETENTION_BOOT_MODE)
+#include <zephyr/retention/bootmode.h>
+#endif
 #include <zephyr/input/input.h>
 #include <zephyr/kernel.h>
+#include <zephyr/settings/settings.h>
 #include <zephyr/input/input_analog_axis_hires.h>
 
 #define SKIP 16  /* samples ignored after power-up */
@@ -44,20 +49,24 @@ static struct params {
 	/* pressure: 0/1, uV, ms, counts per sample, counts, uV, uV per 1000 counts, ms, uV, ms, factor, ms, ms */
 	float tap, ztap, tdur, slew, fon, zhold, xt, hms, zrel, rms, hgain, kms, kwait;
 	float az, azt; /* re-zero when the force stays within az counts for azt ms; az 0 = off */
-} P = {
-	/* tuned on the left half with the 3D-printed extender; after a hard push up
-	 * to ~16000 counts stay behind, so doff sits just above that */
-	.mode = 2, .lin = 200, .fc = 6, .beta = 10, .don = 26000, .doff = 18000,
-	.k = 250000, .g = 1.9f, .s0 = 150, .vmax = 3000, .brake = 35, .boost = 8, .hold = 60,
-	/* found with an aiming test on the left stick, preferred blind over mode 1 */
-	.f = {18000, 30000, 79500, 300000, 500000, 700000},
-	.v = {6.1f, 16.9f, 34.6f, 740, 1004, 3594},
-	/* from a recorded session on the left stick: 12 of 12 taps and 4 of 4 presses
-	 * found, none while steering, nudging or typing */
-	.tap = 1, .ztap = 80, .tdur = 110, .slew = 80000, .fon = 40000, .zhold = 100, .xt = 0.3f,
-	.hms = 40, .zrel = 50, .rms = 60, .hgain = 0.35f, .kms = 100, .kwait = 40,
-	.az = 8000, .azt = 3000,
 };
+
+#define DEFAULTS { \
+	/* tuned on the left half with the 3D-printed extender; after a hard push up \
+	 * to ~16000 counts stay behind, so doff sits just above that */ \
+	.mode = 2, .lin = 200, .fc = 6, .beta = 10, .don = 26000, .doff = 18000, \
+	.k = 250000, .g = 1.9f, .s0 = 150, .vmax = 3000, .brake = 35, .boost = 8, .hold = 60, \
+	/* found with an aiming test on the left stick, preferred blind over mode 1 */ \
+	.f = {18000, 30000, 79500, 300000, 500000, 700000}, \
+	.v = {6.1f, 16.9f, 34.6f, 740, 1004, 3594}, \
+	/* from a recorded session on the left stick: 12 of 12 taps and 4 of 4 presses \
+	 * found, none while steering, nudging or typing */ \
+	.tap = 1, .ztap = 80, .tdur = 110, .slew = 80000, .fon = 40000, .zhold = 100, .xt = 0.3f, \
+	.hms = 40, .zrel = 50, .rms = 60, .hgain = 0.35f, .kms = 100, .kwait = 40, \
+	.az = 20000, .azt = 3000, \
+}
+
+static struct params P = DEFAULTS;
 
 static const struct { const char *name; float *v; } names[] = {
 	{"mode", &P.mode}, {"lin", &P.lin}, {"fc", &P.fc}, {"beta", &P.beta},
@@ -70,7 +79,43 @@ static const struct { const char *name; float *v; } names[] = {
 	{"hgain", &P.hgain}, {"kms", &P.kms}, {"kwait", &P.kwait}, {"az", &P.az}, {"azt", &P.azt},
 };
 
-struct telemetry { uint32_t ms; int32_t x, y; int16_t dx, dy; int32_t z; };
+struct telemetry { uint32_t ms; int32_t x, y; int16_t dx, dy; int32_t z; uint8_t flags; };
+
+/*
+ * Values set with the tuning tool are kept in flash, per half: no two sticks
+ * are the same. A firmware without the tool's serial link still loads them.
+ */
+#define STORE_VER 1
+#define STORE_KEY "atlas_tp/p"
+struct stored { uint32_t ver; float v[ARRAY_SIZE(names)]; };
+static bool stored_used;
+
+static bool value_ok(int i, float val)
+{
+	/* no value may reach a division as zero */
+	return isfinite(val) && val >= 0 &&
+	       !((names[i].v == &P.k || names[i].v == &P.lin) && val < 1);
+}
+
+#if IS_ENABLED(CONFIG_SETTINGS)
+static int stored_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg)
+{
+	static struct stored st;
+
+	if (strcmp(name, "p") || len != sizeof(st) ||
+	    read_cb(cb_arg, &st, sizeof(st)) != sizeof(st) || st.ver != STORE_VER) {
+		return 0; /* from another version: keep the defaults */
+	}
+	for (int i = 0; i < ARRAY_SIZE(names); i++) {
+		if (value_ok(i, st.v[i])) {
+			*names[i].v = st.v[i];
+		}
+	}
+	stored_used = true;
+	return 0;
+}
+SETTINGS_STATIC_HANDLER_DEFINE(atlas_tp, "atlas_tp", NULL, stored_set, NULL, NULL);
+#endif
 
 static const struct device *const source = DEVICE_DT_GET(DT_INST_PHANDLE(0, source));
 static const struct device *self;
@@ -101,7 +146,7 @@ static atomic_t log_on;
  * REFP0/REFN0 it would cancel out). Raw counts, 2^23 = full scale.
  *
  * Tap:   the sideways force jumps within one sample, with a pressure peak in
- *        that sample or the one before (a quick start of steering has the jump
+ *        that sample or the two before (a quick start of steering has the jump
  *        but not the pressure), and is gone again within tdur. The pointer
  *        is held still from the jump itself, so a tap does not move it.
  * Press: pressure, less a share of the sideways force (pushing sideways also
@@ -124,7 +169,7 @@ static struct {
 	int ncal;
 	int64_t sum;
 	int32_t raw;
-	float base, noise, prev_f, prev_z;
+	float base, noise, prev_f, prev_z, prev_z2;
 	bool ev, ev_typing, pend, pend_tap, down, btn, p_on, r_on, rel_on;
 	uint32_t ev_t0, ev_last, pend_due, p_since, r_since, rel_since, down_ms, idle_since, click_up;
 	float ev_peak;
@@ -189,13 +234,14 @@ static bool z_step(float x, float y, uint32_t ms, float *gain)
 
 	float z = (raw - T.base) * UV, F = hypotf(x, y);
 	float zt = fmaxf(P.ztap, 5 * T.noise), zc = z - P.xt * F * 0.001f;
-	float dF = F - T.prev_f, pz = T.prev_z;
+	float dF = F - T.prev_f, pz = fmaxf(T.prev_z, T.prev_z2);
 	/* in a run of keys ignore the stick longer than after a single one */
 	float guard = P.kms * (key_ms - key_prev_ms < 700 ? 1.5f : 0.6f);
 	bool typing = key_seen && ms - key_ms < (uint32_t)guard;
 	bool mute = typing;
 
 	T.prev_f = F;
+	T.prev_z2 = T.prev_z;
 	T.prev_z = z;
 
 	if (T.click_up && ms >= T.click_up) {
@@ -490,6 +536,8 @@ static void raw_cb(const struct device *dev, int ch, int32_t raw)
 	step(x, y, dt, ms, v);
 
 	bool busy = false;
+	uint8_t flags = 0; /* 1 button, 2 held, 4 judging a tap, 8 pointer held still */
+	ARG_UNUSED(flags);
 
 #ifdef HAS_Z
 	busy = T.down || T.ev;
@@ -509,12 +557,14 @@ static void raw_cb(const struct device *dev, int ch, int32_t raw)
 		T.raw = read_z();
 		if (P.tap > 0.5f) {
 			if (z_step(x, y, ms, &gain)) {
+				flags |= 8;
 				v[0] = v[1] = 0;
 				S.acc[0] = S.acc[1] = 0;
 			} else {
 				v[0] *= gain;
 				v[1] *= gain;
 			}
+			flags |= T.btn | T.down << 1 | (T.ev || T.pend) << 2;
 		}
 	}
 #endif
@@ -536,7 +586,7 @@ static void raw_cb(const struct device *dev, int ch, int32_t raw)
 
 #ifdef CONFIG_ATLAS_TP_CURVE_LAB
 	if (atomic_get(&log_on)) {
-		struct telemetry t = {ms, (int32_t)x, (int32_t)y, dx, dy, 0};
+		struct telemetry t = {ms, (int32_t)x, (int32_t)y, dx, dy, 0, flags};
 
 #ifdef HAS_Z
 		t.z = T.raw;
@@ -591,7 +641,41 @@ static void command(char *line)
 	}
 	if (!strcmp(line, "log")) {
 		atomic_set(&log_on, val > 0);
+	} else if (!strcmp(line, "boot")) {
+		/* Restart into the bootloader, so an update needs no reset button. */
+		put(out, snprintf(out, sizeof(out), "OK,boot\n"));
+		k_msleep(100);
+#if IS_ENABLED(CONFIG_RETENTION_BOOT_MODE)
+		bootmode_set(BOOT_MODE_TYPE_BOOTLOADER);
+		sys_reboot(SYS_REBOOT_WARM);
+#else
+		sys_reboot(0x57); /* the bootloader's "stay in UF2 mode" mark */
+#endif
+	} else if (!strcmp(line, "save") || !strcmp(line, "reset")) {
+		int err = -ENOTSUP;
+
+#if IS_ENABLED(CONFIG_SETTINGS)
+		if (line[0] == 's') {
+			static struct stored st;
+
+			st.ver = STORE_VER;
+			for (int i = 0; i < ARRAY_SIZE(names); i++) {
+				st.v[i] = *names[i].v;
+			}
+			err = settings_save_one(STORE_KEY, &st, sizeof(st));
+		} else {
+			static const struct params def = DEFAULTS;
+
+			err = settings_delete(STORE_KEY);
+			P = def;
+		}
+#endif
+		stored_used = !err && line[0] == 's';
+		put(out, snprintf(out, sizeof(out), "%s,%s\n", err ? "E" : "OK", line));
 	} else if (!strcmp(line, "?")) {
+		put(out, snprintf(out, sizeof(out), "H,%s,%s\n",
+				  IS_ENABLED(CONFIG_SHIELD_ATLAS_RIGHT) ? "right" : "left",
+				  stored_used ? "stored" : "defaults"));
 		put(out, snprintf(out, sizeof(out), "Z,%d,%d,%d\n", S.n >= SKIP + CAL,
 				  (int)S.zero[1], (int)S.zero[0]));
 		for (int i = 0; i < ARRAY_SIZE(names); i++) {
@@ -600,9 +684,7 @@ static void command(char *line)
 		}
 	} else {
 		for (int i = 0; i < ARRAY_SIZE(names); i++) {
-			/* no value may reach a division as zero */
-			if (arg && !strcmp(line, names[i].name) && isfinite(val) && val >= 0 &&
-			    !((names[i].v == &P.k || names[i].v == &P.lin) && val < 1)) {
+			if (arg && !strcmp(line, names[i].name) && value_ok(i, val)) {
 				*names[i].v = val;
 				put(out, snprintf(out, sizeof(out), "P,%s,%d\n", names[i].name,
 						  (int)lroundf(val * 1000)));
@@ -621,8 +703,8 @@ static void lab_thread(void *a, void *b, void *c)
 	uart_irq_rx_enable(uart);
 	while (true) {
 		if (k_msgq_get(&tele_q, &t, K_MSEC(20)) == 0) {
-			put(out, snprintf(out, sizeof(out), "S,%u,%d,%d,%d,%d,%d\n", t.ms, (int)t.x,
-					  (int)t.y, t.dx, t.dy, (int)t.z));
+			put(out, snprintf(out, sizeof(out), "S,%u,%d,%d,%d,%d,%d,%d\n", t.ms, (int)t.x,
+					  (int)t.y, t.dx, t.dy, (int)t.z, t.flags));
 		}
 		while (k_msgq_get(&rx_q, &ch, K_NO_WAIT) == 0) {
 			if (ch == '\n' || ch == '\r') {
@@ -637,7 +719,7 @@ static void lab_thread(void *a, void *b, void *c)
 		}
 	}
 }
-K_THREAD_DEFINE(tp_lab, 2048, lab_thread, NULL, NULL, NULL, 10, 0, 2000);
+K_THREAD_DEFINE(tp_lab, 3072, lab_thread, NULL, NULL, NULL, 10, 0, 2000);
 #endif
 
 static int tp_curve_init(const struct device *dev)

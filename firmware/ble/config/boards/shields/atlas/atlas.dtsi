@@ -4,6 +4,7 @@
  * Key wiring: COLc -> switch -> 1N4148W -> ROWr; rows 0-2 = R0-R2, row 3 = thumbs (T0 c3, T1 c4).
  */
 #include <dt-bindings/zmk/matrix_transform.h>
+#include <physical_layouts.dtsi>
 
 /*
  * The XIAO's default buses sit on pins this board uses for something else
@@ -19,7 +20,52 @@
 / {
     chosen {
         zmk,kscan = &kscan0;
-        zmk,matrix-transform = &default_transform;
+        zmk,physical-layout = &atlas_layout;
+    };
+
+    /* Where each key sits, in hundredths of a key: the Atlas app draws the
+     * keyboard from this when you edit the keymap. Same order as the map
+     * below. */
+    atlas_layout: atlas_layout {
+        compatible = "zmk,physical-layout";
+        display-name = "Atlas";
+        transform = <&default_transform>;
+        keys  /*                     w   h    x    y  rot rx ry */
+            = <&key_physical_attrs 100 100    0   35 0 0 0>
+            , <&key_physical_attrs 100 100  100   10 0 0 0>
+            , <&key_physical_attrs 100 100  200    0 0 0 0>
+            , <&key_physical_attrs 100 100  300   10 0 0 0>
+            , <&key_physical_attrs 100 100  400   20 0 0 0>
+            , <&key_physical_attrs 100 100  700   20 0 0 0>
+            , <&key_physical_attrs 100 100  800   10 0 0 0>
+            , <&key_physical_attrs 100 100  900    0 0 0 0>
+            , <&key_physical_attrs 100 100 1000   10 0 0 0>
+            , <&key_physical_attrs 100 100 1100   35 0 0 0>
+            , <&key_physical_attrs 100 100    0  135 0 0 0>
+            , <&key_physical_attrs 100 100  100  110 0 0 0>
+            , <&key_physical_attrs 100 100  200  100 0 0 0>
+            , <&key_physical_attrs 100 100  300  110 0 0 0>
+            , <&key_physical_attrs 100 100  400  120 0 0 0>
+            , <&key_physical_attrs 100 100  700  120 0 0 0>
+            , <&key_physical_attrs 100 100  800  110 0 0 0>
+            , <&key_physical_attrs 100 100  900  100 0 0 0>
+            , <&key_physical_attrs 100 100 1000  110 0 0 0>
+            , <&key_physical_attrs 100 100 1100  135 0 0 0>
+            , <&key_physical_attrs 100 100    0  235 0 0 0>
+            , <&key_physical_attrs 100 100  100  210 0 0 0>
+            , <&key_physical_attrs 100 100  200  200 0 0 0>
+            , <&key_physical_attrs 100 100  300  210 0 0 0>
+            , <&key_physical_attrs 100 100  400  220 0 0 0>
+            , <&key_physical_attrs 100 100  700  220 0 0 0>
+            , <&key_physical_attrs 100 100  800  210 0 0 0>
+            , <&key_physical_attrs 100 100  900  200 0 0 0>
+            , <&key_physical_attrs 100 100 1000  210 0 0 0>
+            , <&key_physical_attrs 100 100 1100  235 0 0 0>
+            , <&key_physical_attrs 100 100  300  335 0 0 0>
+            , <&key_physical_attrs 100 100  400  345 0 0 0>
+            , <&key_physical_attrs 100 100  700  345 0 0 0>
+            , <&key_physical_attrs 100 100  800  335 0 0 0>
+            ;
     };
 
     default_transform: keymap_transform_0 {
