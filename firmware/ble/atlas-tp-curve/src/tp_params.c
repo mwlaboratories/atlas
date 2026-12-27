@@ -25,6 +25,13 @@
 	.tap = 1, .ztap = 80, .tdur = 110, .slew = 80000, .fon = 40000, .zhold = 100, .xt = 0.3f, \
 	.hms = 40, .zrel = 50, .rms = 60, .hgain = 0.35f, .kms = 100, .kwait = 40, \
 	.az = 20000, .azt = 3000, .direct = 0, .mlms = 1000, .inert = 350, \
+	/* on a recorded session of both sticks: 18 of 22 taps clicked early, about 95 ms sooner, \
+	 * and none of the movements that started with a jolt */ \
+	.fast = 1, .fz = 1.25f, .fr = 0.45f, \
+	/* was 5: in a session of 140 taps a quarter stayed under the threshold that gave, all light taps */ \
+	.nz = 3, \
+	.rew = 150, \
+	.ct = 0, .cm = 1, .cv = 6.1f, .c1 = 12, .c2 = 15, .c3 = 0.5f, .c4 = 0, \
 }
 
 struct params atlas_tp_p = DEFAULTS;
@@ -39,6 +46,8 @@ static const struct { const char *name; float *v; } names[] = {
 	{"zhold", &P.zhold}, {"xt", &P.xt}, {"hms", &P.hms}, {"zrel", &P.zrel}, {"rms", &P.rms},
 	{"hgain", &P.hgain}, {"kms", &P.kms}, {"kwait", &P.kwait}, {"az", &P.az}, {"azt", &P.azt},
 	{"direct", &P.direct}, {"mlms", &P.mlms}, {"inert", &P.inert},
+	{"fast", &P.fast}, {"fz", &P.fz}, {"fr", &P.fr}, {"nz", &P.nz}, {"rew", &P.rew},
+	{"ct", &P.ct}, {"cm", &P.cm}, {"cv", &P.cv}, {"c1", &P.c1}, {"c2", &P.c2}, {"c3", &P.c3}, {"c4", &P.c4},
 };
 
 bool atlas_tp_direct(void)
@@ -70,6 +79,7 @@ uint32_t atlas_tp_layer_ms(void)
 #define STORE_KEY "atlas_tp/p"
 struct stored { uint32_t ver; float v[ARRAY_SIZE(names)]; };
 static bool stored_used;
+static struct params kept = DEFAULTS;
 
 static bool value_ok(int i, float val)
 {
@@ -93,6 +103,7 @@ static int stored_set(const char *name, size_t len, settings_read_cb read_cb, vo
 			*names[i].v = st.v[i];
 		}
 	}
+	kept = P;
 	stored_used = true;
 	return 0;
 }
@@ -120,7 +131,10 @@ int atlas_tp_store(bool save)
 		P = def;
 	}
 #endif
-	stored_used = !err && save;
+	if (!err) {
+		kept = P;
+		stored_used = save;
+	}
 	return err;
 }
 
@@ -148,4 +162,8 @@ bool atlas_tp_set(int i, float val)
 bool atlas_tp_stored(void)
 {
 	return stored_used;
+}
+bool atlas_tp_dirty(void)
+{
+	return memcmp(&kept, &P, sizeof(P)) != 0;
 }

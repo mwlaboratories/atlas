@@ -31,7 +31,7 @@
 #include "tp_params.h"
 #define P atlas_tp_p
 
-struct telemetry { uint32_t ms; int32_t x, y; int16_t dx, dy; int32_t z; uint8_t flags; };
+struct telemetry { uint32_t ms; int32_t x, y; int16_t dx, dy; int32_t z; uint8_t flags; uint16_t seq; uint32_t us; };
 
 static const struct device *const source = DEVICE_DT_GET(DT_INST_PHANDLE(0, source));
 static const struct device *self;
@@ -43,6 +43,7 @@ static struct {
 	int32_t raw[2];
 	float f[2];     /* smoothed force: x, y */
 	float dm;       /* smoothed change of |f|, counts/s */
+	float residual; /* previous raw magnitude minus filtered magnitude */
 	float acc[2];
 	float dir[2];   /* last direction of movement */
 	bool moving;
@@ -50,7 +51,7 @@ static struct {
 } S;
 
 #ifdef CONFIG_ATLAS_TP_CURVE_LAB
-K_MSGQ_DEFINE(tele_q, sizeof(struct telemetry), 32, 4);
+K_MSGQ_DEFINE(tele_q, sizeof(struct telemetry), 64, 4);
 static atomic_t log_on;
 #endif
 
@@ -85,8 +86,15 @@ static struct {
 	int ncal;
 	int64_t sum;
 	int32_t raw;
+	uint32_t anchor, onset, release;
+	bool rising, falling;
+	float pressure[5], forces[5];
+	unsigned sample_i, count;
 	float base, noise, prev_f, prev_z, prev_z2;
-	bool ev, ev_typing, pend, pend_tap, down, btn, p_on, r_on, rel_on;
+	bool ev_fired;
+	uint8_t ev_n;
+	float ev_fpk;
+	bool ev, ev_typing, pend, pend_tap, down, btn, p_on, r_on, rel_on, rewind;
 	uint32_t ev_t0, ev_last, pend_due, p_since, r_since, rel_since, down_ms, idle_since, click_up;
 	float ev_peak;
 } T = {.noise = 15};
@@ -149,7 +157,31 @@ static bool z_step(float x, float y, uint32_t ms, float *gain)
 	}
 
 	float z = (raw - T.base) * UV, F = hypotf(x, y);
-	float zt = fmaxf(P.ztap, 5 * T.noise), zc = z - P.xt * F * 0.001f;
+	float zt = fmaxf(P.ztap, P.nz * T.noise), zc = 0;
+	float lateral = 0;
+	for (unsigned i = 0; i < T.count; i++) lateral += T.forces[i];
+	/* A tap starts with a jolt. Check steering before that edge. */
+	bool quiet = lateral < 120000 * T.count;
+	T.forces[T.sample_i] = F;
+	T.pressure[T.sample_i] = z - P.xt * F * 0.001f;
+	T.sample_i = (T.sample_i + 1) % 5;
+	if (T.count < 5) T.count++;
+	lateral = 0;
+	for (unsigned i = 0; i < T.count; i++) {
+		lateral += T.forces[i];
+		zc += T.pressure[i];
+	}
+	zc /= T.count;
+	bool can = lateral < 120000 * T.count && F < 120000;
+	float raw_zc = z - P.xt * F * 0.001f;
+	if (!T.down && !T.r_on) {
+		if (!T.rising) T.onset = ms;
+		T.rising = can && raw_zc > P.zhold * 0.35f;
+	}
+	if (T.down && !T.rel_on) {
+		if (!T.falling) T.release = ms;
+		T.falling = F < P.fon && raw_zc < P.zrel;
+	}
 	float dF = F - T.prev_f, pz = fmaxf(T.prev_z, T.prev_z2);
 	/* in a run of keys ignore the stick longer than after a single one */
 	float guard = P.kms * (key_ms - key_prev_ms < 700 ? 1.5f : 0.6f);
@@ -184,23 +216,45 @@ static bool z_step(float x, float y, uint32_t ms, float *gain)
 		}
 	}
 
-	if (!T.ev && !T.down && dF > P.slew && fmaxf(z, pz) >= zt) {
+	if (!T.ev && !T.down && quiet && dF > P.slew && fmaxf(z, pz) >= zt) {
 		T.ev = true;
 		T.ev_typing = typing;
 		T.ev_t0 = T.ev_last = ms;
 		T.ev_peak = fmaxf(z, pz);
+		T.ev_n = 0;
+		T.ev_fpk = F;
+		T.ev_fired = false;
 	}
 	if (T.ev) {
 		bool active = F > P.fon || z > zt;
 
 		T.ev_peak = fmaxf(T.ev_peak, z);
+		/*
+		 * A tap is a jolt: the sideways force shoots up and is mostly gone two
+		 * samples later, while a movement that starts with a jolt keeps its
+		 * force. So a clear tap is clicked right there, not after it has ended.
+		 * Not near a key press: a key shakes the stick the same way.
+		 */
+		if (T.ev_n < 3) {
+			T.ev_n++;
+			if (T.ev_n <= 2) {
+				T.ev_fpk = fmaxf(T.ev_fpk, F);
+			}
+			if (P.fast > 0.5f && !T.ev_fired && T.ev_n >= 2 && !T.ev_typing && !typing &&
+			    !(key_seen && ms - key_ms < 300) && T.ev_peak >= P.fz * zt &&
+			    F < P.fr * T.ev_fpk) {
+				T.ev_fired = true;
+				button(true);
+				T.click_up = ms + 30;
+			}
+		}
 		if (active) {
 			T.ev_last = ms;
 		}
 		if (!active && ms - T.ev_last >= 25) {
 			T.ev = false;
 			if (!T.ev_typing && !typing) {
-				T.pend = true;
+				T.pend = !T.ev_fired;
 				T.pend_tap = T.ev_peak >= zt && T.ev_last - T.ev_t0 + 10 <= (uint32_t)P.tdur;
 				T.pend_due = ms + (uint32_t)P.kwait;
 			}
@@ -211,7 +265,7 @@ static bool z_step(float x, float y, uint32_t ms, float *gain)
 	}
 
 	if (!T.down) {
-		if (zc > P.zhold) {
+		if (zc > P.zhold && (can || T.p_on)) {
 			if (!T.p_on) {
 				T.p_on = true;
 				T.p_since = ms;
@@ -220,18 +274,19 @@ static bool z_step(float x, float y, uint32_t ms, float *gain)
 				T.down = true;
 				T.rel_on = false;
 				T.down_ms = T.idle_since = ms;
-				button(true);
+				T.rewind = true; /* the button goes down after the pointer is put back */
 			}
 		} else {
 			T.p_on = false;
 		}
 		/* hold still while the press builds up, so it lands where it was aimed */
-		if (zc > 0.7f * P.zhold) {
+		if (zc > 0.5f * P.zhold && (can || T.r_on)) {
 			if (!T.r_on) {
 				T.r_on = true;
 				T.r_since = ms;
+				T.anchor = T.rising ? T.onset : ms;
 			}
-			if (ms - T.r_since < 100) {
+			if (zc > P.zhold || ms - T.r_since < 400) {
 				mute = true;
 			}
 		} else {
@@ -244,7 +299,10 @@ static bool z_step(float x, float y, uint32_t ms, float *gain)
 			T.idle_since = ms;
 		}
 		if (zc < P.zrel && rest) {
+			mute = true;
 			if (!T.rel_on) {
+				mute = true;
+				T.anchor = T.falling ? T.release : ms;
 				T.rel_on = true;
 				T.rel_since = ms;
 			}
@@ -255,15 +313,17 @@ static bool z_step(float x, float y, uint32_t ms, float *gain)
 		if ((T.rel_on && ms - T.rel_since >= (uint32_t)P.rms) || ms - T.idle_since > 10000) {
 			if (!T.rel_on) {
 				T.base = raw;
+				T.anchor = ms;
 			}
 			T.down = T.p_on = T.r_on = T.rel_on = false;
-			button(false);
+			T.rising = T.falling = false;
+			T.rewind = mute = true;
 		}
 	}
 
 	float knee = fmaxf(P.zhold, 60.0f);
 
-	if (zc > knee) {
+	if (zc > knee && (can || T.down)) {
 		*gain = CLAMP(knee / zc, P.hgain, 1.0f);
 	}
 	return mute || T.pend;
@@ -308,25 +368,155 @@ static float curve_speed(float m)
 	return P.s0 * n + P.vmax * p / (1.0f + p);
 }
 
+/* The six points are joined by a smooth line that never overshoots them (a monotone cubic,
+ * on logarithmic axes), so speed builds up without a kink at any point. */
+/*
+ * The speed for a push from a curve type and its settings: the formula itself,
+ * so the line is exactly the type's own shape at every push.
+ */
+static float type_speed(float m)
+{
+	/* Rutledge & Selker, INTERACT '90, Fig. 1. Approximate knots in
+	 * thousandths of force scale and cruise speed. Atlas keeps its
+	 * calibrated dead band and bounds the off-graph part of the tail. */
+	if ((int)(P.ct + 0.5f) == 9) {
+		static const uint16_t knots[][2] = {
+			{320, 125}, {550, 540}, {590, 650}, {620, 740}, {670, 875},
+			{720, 975}, {760, 985}, {940, 1000}, {975, 1220}, {1040, 1600}
+		};
+		float x = m / fmaxf(P.c1, 1.0f);
+		/* Separate fine control from the travel scale. */
+		float low = CLAMP(P.c3, 2.0f, fmaxf(2.0f, P.c2 * 0.125f));
+		if (x <= 320) {
+			float rise = x <= 270 ? 0.38f * (x - 190) / 80 :
+					     0.38f + 0.62f * (x - 270) / 50;
+			float fine = x < 105 ? 0.95f * x / 105 :
+					     0.95f + 0.05f * fminf(1.0f, (x - 105) / 85);
+			return fmaxf(2.0f, low * fine +
+				     fmaxf(0, rise) * (P.c2 * 0.125f - low));
+		}
+		/* Keep some control beyond the initial high-speed rise. */
+		float gain = 1600 + 0.5f * (x - 1040);
+		for (int i = 1; i < ARRAY_SIZE(knots); i++) {
+			if (x <= knots[i][0]) {
+				float t = (x - knots[i-1][0]) / (knots[i][0] - knots[i-1][0]);
+				gain = knots[i-1][1] + t * (knots[i][1] - knots[i-1][1]);
+				break;
+			}
+		}
+		return CLAMP(P.c2 * gain * 0.001f, 2.0f, 12000.0f);
+	}
+	/* Type 7: c1/c2 in counts/s, c3 in thousands of ADC counts.
+	 * A small positive slope preserves control beyond the transition. */
+	if ((int)(P.ct + 0.5f) == 7) {
+		float low = fmaxf(2, P.c1), high = fmaxf(low, P.c2);
+		float u = m / (1000 * fmaxf(1, P.c3));
+		float t = CLAMP((u - 0.55f) / 0.9f, 0.0f, 1.0f);
+		return low * (0.65f + 0.35f * u) + (high - low) * t * t * (3 - 2 * t);
+	}
+	float x = fmaxf(m / 13186.0f, 1.0f), s = 1, a = P.c1, b = P.c2, c = P.c3, d = P.c4;
+
+	switch ((int)(P.ct + 0.5f)) {
+	case 8: { /* Progressive: offset quadratic with a smooth gain limit.
+		   * Speed continues to rise at the high end. */
+		float o = fmaxf(x - b, 0.0f);
+		float extra = a * o * o / x;
+		float u = extra / fmaxf(c - 1.0f, 0.01f);
+		float u2 = u * u;
+		s = 1.0f + extra / sqrtf(sqrtf(1.0f + u2 * u2));
+		break;
+	}
+	case 1: { /* Synchronous: sync speed, motivity, gamma, smooth */
+		float g = c * logf(x / fmaxf(a, 0.01f)), mot = fmaxf(b, 1.0f);
+
+		if (d < 0.01f) {
+			s = g > 0 ? mot : 1 / mot;
+		} else {
+			float k = 0.5f / d, e = powf(tanhf(powf(fabsf(g), k)), 1 / k);
+
+			s = powf(mot, g < 0 ? -e : e);
+		}
+		break;
+	}
+	case 2: { /* Linear: acceleration, offset, cap */
+		float o = fmaxf(x - b, 0);
+
+		s = fminf(c, 1 + a * o * o / x);
+		break;
+	}
+	case 3: { /* Classic: acceleration, exponent, offset, cap */
+		float o = fmaxf(x - c, 0);
+
+		s = fminf(d, 1 + powf(a * o, b - 1) * o / x);
+		break;
+	}
+	case 4: /* Power: scale, exponent, output offset, cap */
+		s = fminf(d, fmaxf(powf(a * x, b), c));
+		break;
+	case 5: /* Natural: decay rate, offset, limit */
+		s = 1 + (c - 1) * (1 - expf(-a * fmaxf(x - b, 0)));
+		break;
+	default: /* Jump: input, output, smooth */
+		s = 1 + (b - 1) / (1 + expf(-(x - a) / (0.05f + 2.5f * c)));
+		break;
+	}
+	return CLAMP(P.cv * x * P.cm * s, 2.0f, 12000.0f);
+}
+
 static float points_speed(float m)
 {
+	float x[6], y[6], d[5], t[6];
 	int i = 0;
 
 	if (m >= P.f[5]) {
-		return P.v[5];
+		/* past the last point the speed keeps growing with the push, along the
+		 * last stretch of the line but no steeper than 1.5, up to three times */
+		float rise = logf(fmaxf(P.v[5], 0.1f) / fmaxf(P.v[4], 0.1f)) /
+			     fmaxf(logf(fmaxf(P.f[5], 2.0f) / fmaxf(P.f[4], 1.0f)), 0.01f);
+
+		return P.v[5] * fminf(powf(m / fmaxf(P.f[5], 1.0f), CLAMP(rise, 0.0f, 1.5f)), 3.0f);
 	}
 	if (m <= P.f[0]) {
 		return P.v[0];
 	}
-	while (i < 4 && m > P.f[i + 1]) {
+	for (int k = 0; k < 6; k++) {
+		float f = fmaxf(P.f[k], 1.0f);
+
+		x[k] = logf(k ? fmaxf(f, expf(x[k - 1]) * 1.001f) : f);
+		y[k] = logf(fmaxf(P.v[k], 0.1f));
+	}
+	for (int k = 0; k < 5; k++) {
+		d[k] = (y[k + 1] - y[k]) / (x[k + 1] - x[k]);
+	}
+	t[0] = d[0];
+	t[5] = d[4];
+	for (int k = 1; k < 5; k++) {
+		if (d[k - 1] * d[k] <= 0) {
+			t[k] = 0;
+		} else {
+			float a = x[k] - x[k - 1], b = x[k + 1] - x[k];
+
+			t[k] = 3 * (a + b) / ((a + 2 * b) / d[k - 1] + (2 * a + b) / d[k]);
+		}
+	}
+	for (int k = 0; k < 6; k += 5) { /* the two ends: no steeper than three times their piece */
+		float dk = d[k ? 4 : 0];
+
+		if (fabsf(t[k]) > 3 * fabsf(dk)) {
+			t[k] = 3 * dk;
+		}
+	}
+
+	float lm = logf(m);
+
+	while (i < 4 && lm > x[i + 1]) {
 		i++;
 	}
 
-	float f0 = fmaxf(P.f[i], 1.0f), f1 = fmaxf(P.f[i + 1], f0 * 1.001f);
-	float v0 = fmaxf(P.v[i], 0.1f), v1 = fmaxf(P.v[i + 1], 0.1f);
-	float a = CLAMP(logf(m / f0) / logf(f1 / f0), 0.0f, 1.0f);
+	float h = x[i + 1] - x[i], u = CLAMP((lm - x[i]) / h, 0.0f, 1.0f), u2 = u * u, u3 = u2 * u;
 
-	return v0 * expf(a * logf(v1 / v0));
+	return expf((2 * u3 - 3 * u2 + 1) * y[i] + (u3 - 2 * u2 + u) * h * t[i] +
+		    (-2 * u3 + 3 * u2) * y[i + 1] + (u3 - u2) * h * t[i + 1]);
 }
 
 static void step(float x, float y, float dt, uint32_t ms, float v[2])
@@ -345,6 +535,7 @@ static void step(float x, float y, float dt, uint32_t ms, float v[2])
 		S.f[0] = x;
 		S.f[1] = y;
 		S.dm = 0;
+		S.residual = 0;
 		return;
 	}
 
@@ -359,6 +550,9 @@ static void step(float x, float y, float dt, uint32_t ms, float v[2])
 	float m = hypotf(S.f[0], S.f[1]);
 
 	S.dm += lp(12.0f, dt) * ((m - m0) / dt - S.dm);
+	float residual = hypotf(x, y) - m;
+	float recent = 0.5f * (residual + S.residual);
+	S.residual = residual;
 
 	if (S.moving ? m < P.doff : m < P.don) {
 		if (S.moving) {
@@ -381,14 +575,22 @@ static void step(float x, float y, float dt, uint32_t ms, float v[2])
 	S.dir[0] = ux;
 	S.dir[1] = uy;
 
-	float ahead = m + S.dm * (S.dm < 0 ? P.brake : P.boost) * 0.001f;
+	float horizon = S.dm < 0 ? P.brake : P.boost;
+	float ahead = m + S.dm * horizon * 0.001f;
+	if (P.mode > 2.5f) {
+		/* Two independent cues: short trend and filter lag. Use less
+		 * prediction for micro-movements. Never extrapolate direction. */
+		float gain = horizon / (S.dm < 0 ? 21.0f : 18.0f);
+		float lead = gain * (0.006f * S.dm + 1.5f * recent);
+		ahead = m + CLAMP(lead, -m, 0.40f * m) * fminf(m / 70000.0f, 1.0f);
+	}
 
 	ahead = CLAMP(ahead, 0.0f, 2.0f * m);
 
 	float s = 0;
 
 	if (ahead > P.doff) {
-		s = P.mode > 1.5f ? points_speed(ahead) : curve_speed(ahead - P.doff);
+		s = P.mode > 1.5f ? (P.ct > 0.5f ? type_speed(ahead) : points_speed(ahead)) : curve_speed(ahead - P.doff);
 	}
 
 	v[0] = s * ux;
@@ -508,22 +710,63 @@ static void raw_cb(const struct device *dev, int ch, int32_t raw)
 	}
 #endif
 
+#ifdef HAS_Z
+	/*
+	 * Pressing down shoves the stick sideways before the press is known for
+	 * what it is. When it takes hold, the pointer is first put back where it
+	 * stood a moment before, and only then does the button go down: a small
+	 * thing that was aimed at is still under the pointer.
+	 */
+	static struct { uint32_t ms; int16_t dx, dy; } trail[32];
+	static uint8_t trail_i;
+
+	if (T.rewind) {
+		int bx = 0, by = 0;
+
+		for (int i = 0; i < ARRAY_SIZE(trail); i++) {
+			if (trail[i].ms && P.rew > 0 && ms - trail[i].ms <= ms - T.anchor) {
+				bx += trail[i].dx;
+				by += trail[i].dy;
+			}
+			trail[i].ms = 0;
+		}
+		if (bx || by) {
+			emit(-bx, -by);
+		}
+		button(T.down);
+		T.rewind = false;
+	}
+#endif
+
 	S.acc[0] += v[0] * dt;
 	S.acc[1] += v[1] * dt;
 	int dx = (int)S.acc[0], dy = (int)S.acc[1];
 
 	S.acc[0] -= dx;
 	S.acc[1] -= dy;
+#ifdef HAS_Z
+	if (!T.rewind && (dx || dy)) {
+		trail[trail_i].ms = ms ? ms : 1;
+		trail[trail_i].dx = dx;
+		trail[trail_i].dy = dy;
+		trail_i = (trail_i + 1) % ARRAY_SIZE(trail);
+	}
+#endif
 	if (dx || dy) {
 		emit(dx, dy);
 	}
 
 #ifdef CONFIG_ATLAS_TP_CURVE_LAB
 	if (atomic_get(&log_on)) {
-		struct telemetry t = {ms, (int32_t)x, (int32_t)y, dx, dy, 0, flags};
+		static uint16_t seq;
+		/* seq counts every round, so the reader sees a dropped line; us is the round's own time */
+		struct telemetry t = {ms, (int32_t)x, (int32_t)y, dx, dy, 0, flags, seq++, us};
 
 #ifdef HAS_Z
 		t.z = T.raw;
+		if (key_seen && ms - key_ms < 100) {
+			t.flags |= 16; /* a key went down on this half just now: when, never which */
+		}
 #endif
 
 		k_msgq_put(&tele_q, &t, K_NO_WAIT);
@@ -625,9 +868,13 @@ static void command(char *line)
 
 		put(out, snprintf(out, sizeof(out), "%s,%s\n", err ? "E" : "OK", line));
 	} else if (!strcmp(line, "?")) {
-		put(out, snprintf(out, sizeof(out), "H,%s,%s\n",
+		put(out, snprintf(out, sizeof(out), "H,%s,%s%s\n",
 				  IS_ENABLED(CONFIG_SHIELD_ATLAS_RIGHT) ? "right" : "left",
-				  atlas_tp_stored() ? "stored" : "defaults"));
+				  atlas_tp_stored() ? "stored" : "defaults",
+				  atlas_tp_dirty() ? ",live" : ""));
+		put(out, snprintf(out, sizeof(out), "P,plateau,1000\n"));
+		put(out, snprintf(out, sizeof(out), "P,progressive,1000\n"));
+		put(out, snprintf(out, sizeof(out), "P,ibm90,2000\n"));
 		put(out, snprintf(out, sizeof(out), "Z,%d,%d,%d\n", S.n >= SKIP + CAL,
 				  (int)S.zero[1], (int)S.zero[0]));
 		for (int i = 0; i < atlas_tp_count(); i++) {
@@ -654,8 +901,8 @@ static void lab_thread(void *a, void *b, void *c)
 	uart_irq_rx_enable(uart);
 	while (true) {
 		if (k_msgq_get(&tele_q, &t, K_MSEC(20)) == 0) {
-			put(out, snprintf(out, sizeof(out), "S,%u,%d,%d,%d,%d,%d,%d\n", t.ms, (int)t.x,
-					  (int)t.y, t.dx, t.dy, (int)t.z, t.flags));
+			put(out, snprintf(out, sizeof(out), "S,%u,%d,%d,%d,%d,%d,%d,%u,%u\n", t.ms, (int)t.x,
+					  (int)t.y, t.dx, t.dy, (int)t.z, t.flags, t.seq, (unsigned int)t.us));
 		}
 		while (k_msgq_get(&rx_q, &ch, K_NO_WAIT) == 0) {
 			if (ch == '\n' || ch == '\r') {
