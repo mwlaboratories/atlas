@@ -3,18 +3,21 @@
  * own (mock kscan) but needs the keyboard's transform so key positions match.
  */
 #include <dt-bindings/zmk/matrix_transform.h>
+#include <physical_layouts.dtsi>
+#include <input/processors.dtsi>
 
 / {
     chosen {
         zmk,kscan = &mock_kscan;
-        zmk,physical-layout = &physical_layout0;
+        zmk,physical-layout = &atlas_layout;
     };
 
-    /* ESB split transport address config (same on dongle and halves) */
+    /* ESB address: the same on the dongle and both halves, and not the one of
+     * old_prototype, so the two keyboards can be on at the same time */
     esb_split {
         compatible = "zmk,esb-split";
-        base-addr-0 = <0xE7 0xE7 0xE7 0xE7>;
-        base-addr-1 = <0xC2 0xC2 0xC2 0xC2>;
+        base-addr-0 = <0x4D 0x57 0x4C 0x31>;
+        base-addr-1 = <0xA7 0x1A 0x53 0x34>;
         addr-prefix = <0xE7 0xC2 0xC3 0xC4 0xC5 0xC6 0xC7 0xC8>;
     };
 
@@ -37,10 +40,49 @@
         >;
     };
 
-    physical_layout0: physical_layout_0 {
+    /* Where each key sits, in hundredths of a key: the Atlas app draws the
+     * keyboard from this when you edit the keymap. Same order as the map
+     * below. */
+    atlas_layout: atlas_layout {
         compatible = "zmk,physical-layout";
-        display-name = "Default Layout";
+        display-name = "Atlas";
         transform = <&default_transform>;
+        keys  /*                     w   h    x    y  rot rx ry */
+            = <&key_physical_attrs 100 100    0   35 0 0 0>
+            , <&key_physical_attrs 100 100  100   10 0 0 0>
+            , <&key_physical_attrs 100 100  200    0 0 0 0>
+            , <&key_physical_attrs 100 100  300   10 0 0 0>
+            , <&key_physical_attrs 100 100  400   20 0 0 0>
+            , <&key_physical_attrs 100 100  700   20 0 0 0>
+            , <&key_physical_attrs 100 100  800   10 0 0 0>
+            , <&key_physical_attrs 100 100  900    0 0 0 0>
+            , <&key_physical_attrs 100 100 1000   10 0 0 0>
+            , <&key_physical_attrs 100 100 1100   35 0 0 0>
+            , <&key_physical_attrs 100 100    0  135 0 0 0>
+            , <&key_physical_attrs 100 100  100  110 0 0 0>
+            , <&key_physical_attrs 100 100  200  100 0 0 0>
+            , <&key_physical_attrs 100 100  300  110 0 0 0>
+            , <&key_physical_attrs 100 100  400  120 0 0 0>
+            , <&key_physical_attrs 100 100  700  120 0 0 0>
+            , <&key_physical_attrs 100 100  800  110 0 0 0>
+            , <&key_physical_attrs 100 100  900  100 0 0 0>
+            , <&key_physical_attrs 100 100 1000  110 0 0 0>
+            , <&key_physical_attrs 100 100 1100  135 0 0 0>
+            , <&key_physical_attrs 100 100    0  235 0 0 0>
+            , <&key_physical_attrs 100 100  100  210 0 0 0>
+            , <&key_physical_attrs 100 100  200  200 0 0 0>
+            , <&key_physical_attrs 100 100  300  210 0 0 0>
+            , <&key_physical_attrs 100 100  400  220 0 0 0>
+            , <&key_physical_attrs 100 100  700  220 0 0 0>
+            , <&key_physical_attrs 100 100  800  210 0 0 0>
+            , <&key_physical_attrs 100 100  900  200 0 0 0>
+            , <&key_physical_attrs 100 100 1000  210 0 0 0>
+            , <&key_physical_attrs 100 100 1100  235 0 0 0>
+            , <&key_physical_attrs 100 100  300  335 0 0 0>
+            , <&key_physical_attrs 100 100  400  345 0 0 0>
+            , <&key_physical_attrs 100 100  700  345 0 0 0>
+            , <&key_physical_attrs 100 100  800  335 0 0 0>
+            ;
     };
 
     /*
@@ -63,14 +105,48 @@
         };
     };
 
-    /* Both move the pointer, unscaled; speed and scroll layers are input-processors to add here. */
+    /*
+     * What arrives already went through the force curve on its half
+     * (atlas-tp-curve). Here: no pointer while typing on the other half, the
+     * mouse layer (5) or direct clicks, and scrolling on the scroll layer (6).
+     * Left is the fast stick, right the precise one at half the speed.
+     */
+    zip_xy_to_scroll: zip_xy_to_scroll {
+        compatible = "zmk,input-processor-code-mapper";
+        #input-processor-cells = <0>;
+        type = <INPUT_EV_REL>;
+        map = <INPUT_REL_X INPUT_REL_HWHEEL>, <INPUT_REL_Y INPUT_REL_WHEEL>;
+    };
+
+    tp_guard: tp_guard {
+        compatible = "atlas,tp-guard";
+        #input-processor-cells = <1>;
+    };
+
+    tp_mode: tp_mode {
+        compatible = "atlas,tp-mode";
+        #input-processor-cells = <1>;
+    };
+
     trackpoint_left_listener {
         compatible = "zmk,input-listener";
         device = <&trackpoint_left>;
+        input-processors = <&tp_guard 100>, <&tp_mode 0>;
+
+        scroll {
+            layers = <6>;
+            input-processors = <&zip_xy_scaler 1 2>, <&zip_xy_to_scroll>;
+        };
     };
 
     trackpoint_right_listener {
         compatible = "zmk,input-listener";
         device = <&trackpoint_right>;
+        input-processors = <&tp_guard 100>, <&zip_xy_scaler 1 2>, <&tp_mode 1>;
+
+        scroll {
+            layers = <6>;
+            input-processors = <&zip_xy_scaler 1 6>, <&zip_xy_to_scroll>;
+        };
     };
 };

@@ -1,0 +1,7 @@
+description: |
+  Sets one stick value on this half when the other half asks for it over the
+  split. Not for the keymap.
+
+compatible: "atlas,behavior-tp-set"
+
+include: two_param.yaml

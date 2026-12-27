@@ -38,11 +38,12 @@ nix develop -c bash -euo pipefail -c '
   dir="$PWD/config/boards/shields/$kb"
   for part in dongle left right; do
     # The ADS1220s sit on the halves. The dongle is the same build either way:
-    # it always listens for their pointer events.
-    extra=()
+    # it always listens for their pointer events. The stick module is shared
+    # with the BLE firmware (../ble/atlas-tp-curve).
+    extra=("-DZMK_EXTRA_MODULES=$PWD/../ble/atlas-tp-curve")
     if [ "$ads1220" = 1 ] && [ "$part" != dongle ]; then
-      extra=("-DEXTRA_CONF_FILE=$dir/ads1220.conf"
-             "-DEXTRA_DTC_OVERLAY_FILE=$dir/ads1220_$part.overlay")
+      extra+=("-DEXTRA_CONF_FILE=$dir/ads1220.conf"
+              "-DEXTRA_DTC_OVERLAY_FILE=$dir/ads1220_$part.overlay")
     fi
     west build -p -s zmk/app -b "xiao_ble//zmk" -d "build/${kb}_$part" -- \
       -DSHIELD="${kb}_$part" -DZMK_CONFIG="$PWD/config" "${extra[@]}"

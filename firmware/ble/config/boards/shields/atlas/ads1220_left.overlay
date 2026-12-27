@@ -58,6 +58,12 @@
         #input-processor-cells = <1>;
     };
 
+    /* mouse layer, or direct clicks and two-stick scrolling (atlas-tp-curve/src/tp_mode.c) */
+    tp_mode: tp_mode {
+        compatible = "atlas,tp-mode";
+        #input-processor-cells = <1>;
+    };
+
     tp_curve: tp_curve {
         compatible = "atlas,tp-curve";
         source = <&trackpoint>;
@@ -67,7 +73,7 @@
     trackpoint_left_listener {
         compatible = "zmk,input-listener";
         device = <&tp_curve>;
-        input-processors = <&zip_temp_layer 5 1000>;
+        input-processors = <&tp_mode 0>;
 
         scroll {
             layers = <6>;
@@ -89,18 +95,13 @@
         compatible = "zmk,input-listener";
         device = <&trackpoint_right>;
         /* the right half does not see this half's keys: typing guard here */
-        input-processors = <&tp_guard 100>, <&zip_xy_scaler 1 2>, <&zip_temp_layer 5 1000>;
+        input-processors = <&tp_guard 100>, <&zip_xy_scaler 1 2>, <&tp_mode 1>;
 
         scroll {
             layers = <6>;
             input-processors = <&zip_xy_scaler 1 6>, <&zip_xy_to_scroll>;
         };
     };
-};
-
-/* not in the middle of typing, so a bump can't turn the space bar into a mouse key */
-&zip_temp_layer {
-    require-prior-idle-ms = <150>;
 };
 
 /* A steady rate: a tap is over in about 50 ms, so it has to be caught at full

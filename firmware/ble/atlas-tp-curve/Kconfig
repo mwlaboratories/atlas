@@ -3,6 +3,10 @@ config ATLAS_TP_CURVE
 	default y
 	depends on DT_HAS_ATLAS_TP_CURVE_ENABLED
 
+config ATLAS_TP_PARAMS
+	bool
+	default y if ATLAS_TP_CURVE || DT_HAS_ATLAS_TP_MODE_ENABLED
+
 config ATLAS_TP_CURVE_LAB
 	bool "Live tuning and stick telemetry over USB serial (no keystrokes)"
 	depends on ATLAS_TP_CURVE && UART_INTERRUPT_DRIVEN
@@ -12,3 +16,18 @@ config ATLAS_TP_GUARD
 	bool "Typing guard for the other half's stick (input processor)"
 	default y
 	depends on DT_HAS_ATLAS_TP_GUARD_ENABLED
+
+config ATLAS_TP_MODE
+	bool "Mouse layer or direct clicks and two-stick scrolling (input processor)"
+	default y
+	depends on DT_HAS_ATLAS_TP_MODE_ENABLED
+
+config ATLAS_TP_REMOTE
+	bool "Stick settings from the Atlas app without a cable (central, over raw HID)"
+	default y
+	depends on ATLAS_TP_PARAMS && RAW_HID && ZMK_SPLIT_ROLE_CENTRAL
+
+config ATLAS_TP_SET
+	bool "Take stick settings from the other half (behavior)"
+	default y
+	depends on ATLAS_TP_CURVE && DT_HAS_ATLAS_BEHAVIOR_TP_SET_ENABLED

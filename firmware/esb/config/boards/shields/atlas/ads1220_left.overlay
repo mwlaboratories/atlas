@@ -33,8 +33,79 @@
     drdy-gpios = <&xiao_d 6 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
 };
 
+/* A steady rate: a tap is over in about 50 ms, so it has to be caught at full
+ * speed. One round is two fast readings for the direction and a slower,
+ * quieter one for the pressure: about 6.5 ms, so 8 ms (125 samples/s) holds. */
+&trackpoint {
+    poll-period-downshift-ms = <8>;
+};
+
+&ads1220 {
+    channel@0 { zephyr,acquisition-time = <1000>; };   /* SPS */
+    channel@1 { zephyr,acquisition-time = <1000>; };
+
+    /*
+     * Downward pressure, for tap and press on the stick (atlas-tp-curve). The
+     * stick is fed with a constant current, so pressing on it changes the
+     * voltage across it. AIN2 is at half that voltage; it is read against
+     * ground with the internal 2.048 V reference, because against
+     * REFP0/REFN0 the change would cancel out.
+     */
+    channel@2 {
+        reg = <2>;
+        zephyr,resolution = <24>;
+        zephyr,gain = "ADC_GAIN_2";               /* AIN2 is at most 0.6 V */
+        zephyr,reference = "ADC_REF_INTERNAL";
+        zephyr,acquisition-time = <330>;
+        zephyr,input-positive = <2>;              /* AIN2 */
+        zephyr,input-negative = <4>;              /* AVSS */
+        zephyr,current-source-pin = [05 00];      /* IDAC1 -> REFP0 stays on */
+    };
+};
+
+/*
+ * Measured on the first v4.3 left half: AIN0 falls when the stick is pushed
+ * away, AIN1 falls when it is pushed right. So Y is -AIN0 and X is -AIN1.
+ *
+ * The curve takes the raw readings; the scaled output below doesn't move the
+ * pointer, but the driver still uses it to tell when the stick is at rest
+ * (poll-period-downshift-ms). 20000 + 1016 * 2000 = 2052000.
+ */
+&trackpoint_x {
+    zephyr,axis = <INPUT_REL_Y>;
+    invert-input;
+    in-min = <(-2052000)>;
+    in-max = <2052000>;
+    out-min = <(-1016)>;
+    out-max = <1016>;
+};
+
+&trackpoint_y {
+    zephyr,axis = <INPUT_REL_X>;
+    invert-input;
+    in-min = <(-2052000)>;
+    in-max = <2052000>;
+    out-min = <(-1016)>;
+    out-max = <1016>;
+};
+
 / {
-    /* Pointer events to the dongle; reg = this half's ESB peripheral id. */
+    /* the dongle passes on stick settings the Atlas app sent it */
+    behaviors {
+        tpset: tpset {
+            compatible = "atlas,behavior-tp-set";
+            #binding-cells = <2>;
+        };
+    };
+
+    tp_curve: tp_curve {
+        compatible = "atlas,tp-curve";
+        source = <&trackpoint>;
+        io-channels = <&ads1220 2>;   /* downward pressure: tap and press */
+    };
+
+    /* Pointer events to the dongle, with the curve already applied;
+     * reg = this half's ESB peripheral id. */
     split_inputs {
         #address-cells = <1>;
         #size-cells = <0>;
@@ -42,7 +113,7 @@
         trackpoint@1 {
             compatible = "zmk,input-split";
             reg = <1>;
-            device = <&trackpoint>;
+            device = <&tp_curve>;
         };
     };
 };

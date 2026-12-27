@@ -28,94 +28,10 @@
 #define SKIP 16  /* samples ignored after power-up */
 #define CAL  64  /* samples averaged for the zero */
 
-/* Forces in ADC counts, speeds in pointer counts per second, times in ms. */
-static struct params {
-	float mode;  /* 0 = plain linear (v4), 1 = curve, 2 = points */
-	float lin;   /* mode 0: counts per (count/s) */
-	float fc;    /* smoothing cutoff at rest, Hz */
-	float beta;  /* extra Hz per (million counts/s) of force change */
-	float don;   /* force to start moving */
-	float doff;  /* force below which it stops */
-	float k;     /* force at half of vmax */
-	float g;     /* steepness */
-	float s0;    /* slow linear part: speed at force k */
-	float vmax;
-	float brake; /* ms of look-ahead while the force drops */
-	float boost; /* ms of look-ahead while the force rises */
-	float hold;  /* ms after a stop in which the opposite direction is ignored */
-	/* mode 2: speed v[i] at force f[i], straight lines on a log-log scale.
-	 * After IBM's TrackPoint: a slow, nearly flat part for aiming, then steep. */
-	float f[6], v[6];
-	/* pressure: 0/1, uV, ms, counts per sample, counts, uV, uV per 1000 counts, ms, uV, ms, factor, ms, ms */
-	float tap, ztap, tdur, slew, fon, zhold, xt, hms, zrel, rms, hgain, kms, kwait;
-	float az, azt; /* re-zero when the force stays within az counts for azt ms; az 0 = off */
-};
-
-#define DEFAULTS { \
-	/* tuned on the left half with the 3D-printed extender; after a hard push up \
-	 * to ~16000 counts stay behind, so doff sits just above that */ \
-	.mode = 2, .lin = 200, .fc = 6, .beta = 10, .don = 26000, .doff = 18000, \
-	.k = 250000, .g = 1.9f, .s0 = 150, .vmax = 3000, .brake = 35, .boost = 8, .hold = 60, \
-	/* found with an aiming test on the left stick, preferred blind over mode 1 */ \
-	.f = {18000, 30000, 79500, 300000, 500000, 700000}, \
-	.v = {6.1f, 16.9f, 34.6f, 740, 1004, 3594}, \
-	/* from a recorded session on the left stick: 12 of 12 taps and 4 of 4 presses \
-	 * found, none while steering, nudging or typing */ \
-	.tap = 1, .ztap = 80, .tdur = 110, .slew = 80000, .fon = 40000, .zhold = 100, .xt = 0.3f, \
-	.hms = 40, .zrel = 50, .rms = 60, .hgain = 0.35f, .kms = 100, .kwait = 40, \
-	.az = 20000, .azt = 3000, \
-}
-
-static struct params P = DEFAULTS;
-
-static const struct { const char *name; float *v; } names[] = {
-	{"mode", &P.mode}, {"lin", &P.lin}, {"fc", &P.fc}, {"beta", &P.beta},
-	{"don", &P.don}, {"doff", &P.doff}, {"k", &P.k}, {"g", &P.g}, {"s0", &P.s0},
-	{"vmax", &P.vmax}, {"brake", &P.brake}, {"boost", &P.boost}, {"hold", &P.hold},
-	{"f0", &P.f[0]}, {"f1", &P.f[1]}, {"f2", &P.f[2]}, {"f3", &P.f[3]}, {"f4", &P.f[4]}, {"f5", &P.f[5]},
-	{"v0", &P.v[0]}, {"v1", &P.v[1]}, {"v2", &P.v[2]}, {"v3", &P.v[3]}, {"v4", &P.v[4]}, {"v5", &P.v[5]},
-	{"tap", &P.tap}, {"ztap", &P.ztap}, {"tdur", &P.tdur}, {"slew", &P.slew}, {"fon", &P.fon},
-	{"zhold", &P.zhold}, {"xt", &P.xt}, {"hms", &P.hms}, {"zrel", &P.zrel}, {"rms", &P.rms},
-	{"hgain", &P.hgain}, {"kms", &P.kms}, {"kwait", &P.kwait}, {"az", &P.az}, {"azt", &P.azt},
-};
+#include "tp_params.h"
+#define P atlas_tp_p
 
 struct telemetry { uint32_t ms; int32_t x, y; int16_t dx, dy; int32_t z; uint8_t flags; };
-
-/*
- * Values set with the tuning tool are kept in flash, per half: no two sticks
- * are the same. A firmware without the tool's serial link still loads them.
- */
-#define STORE_VER 1
-#define STORE_KEY "atlas_tp/p"
-struct stored { uint32_t ver; float v[ARRAY_SIZE(names)]; };
-static bool stored_used;
-
-static bool value_ok(int i, float val)
-{
-	/* no value may reach a division as zero */
-	return isfinite(val) && val >= 0 &&
-	       !((names[i].v == &P.k || names[i].v == &P.lin) && val < 1);
-}
-
-#if IS_ENABLED(CONFIG_SETTINGS)
-static int stored_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg)
-{
-	static struct stored st;
-
-	if (strcmp(name, "p") || len != sizeof(st) ||
-	    read_cb(cb_arg, &st, sizeof(st)) != sizeof(st) || st.ver != STORE_VER) {
-		return 0; /* from another version: keep the defaults */
-	}
-	for (int i = 0; i < ARRAY_SIZE(names); i++) {
-		if (value_ok(i, st.v[i])) {
-			*names[i].v = st.v[i];
-		}
-	}
-	stored_used = true;
-	return 0;
-}
-SETTINGS_STATIC_HANDLER_DEFINE(atlas_tp, "atlas_tp", NULL, stored_set, NULL, NULL);
-#endif
 
 static const struct device *const source = DEVICE_DT_GET(DT_INST_PHANDLE(0, source));
 static const struct device *self;
@@ -652,41 +568,23 @@ static void command(char *line)
 		sys_reboot(0x57); /* the bootloader's "stay in UF2 mode" mark */
 #endif
 	} else if (!strcmp(line, "save") || !strcmp(line, "reset")) {
-		int err = -ENOTSUP;
+		int err = atlas_tp_store(line[0] == 's');
 
-#if IS_ENABLED(CONFIG_SETTINGS)
-		if (line[0] == 's') {
-			static struct stored st;
-
-			st.ver = STORE_VER;
-			for (int i = 0; i < ARRAY_SIZE(names); i++) {
-				st.v[i] = *names[i].v;
-			}
-			err = settings_save_one(STORE_KEY, &st, sizeof(st));
-		} else {
-			static const struct params def = DEFAULTS;
-
-			err = settings_delete(STORE_KEY);
-			P = def;
-		}
-#endif
-		stored_used = !err && line[0] == 's';
 		put(out, snprintf(out, sizeof(out), "%s,%s\n", err ? "E" : "OK", line));
 	} else if (!strcmp(line, "?")) {
 		put(out, snprintf(out, sizeof(out), "H,%s,%s\n",
 				  IS_ENABLED(CONFIG_SHIELD_ATLAS_RIGHT) ? "right" : "left",
-				  stored_used ? "stored" : "defaults"));
+				  atlas_tp_stored() ? "stored" : "defaults"));
 		put(out, snprintf(out, sizeof(out), "Z,%d,%d,%d\n", S.n >= SKIP + CAL,
 				  (int)S.zero[1], (int)S.zero[0]));
-		for (int i = 0; i < ARRAY_SIZE(names); i++) {
-			put(out, snprintf(out, sizeof(out), "P,%s,%d\n", names[i].name,
-					  (int)lroundf(*names[i].v * 1000)));
+		for (int i = 0; i < atlas_tp_count(); i++) {
+			put(out, snprintf(out, sizeof(out), "P,%s,%d\n", atlas_tp_name(i),
+					  (int)lroundf(atlas_tp_get(i) * 1000)));
 		}
 	} else {
-		for (int i = 0; i < ARRAY_SIZE(names); i++) {
-			if (arg && !strcmp(line, names[i].name) && value_ok(i, val)) {
-				*names[i].v = val;
-				put(out, snprintf(out, sizeof(out), "P,%s,%d\n", names[i].name,
+		for (int i = 0; i < atlas_tp_count(); i++) {
+			if (arg && !strcmp(line, atlas_tp_name(i)) && atlas_tp_set(i, val)) {
+				put(out, snprintf(out, sizeof(out), "P,%s,%d\n", atlas_tp_name(i),
 						  (int)lroundf(val * 1000)));
 			}
 		}

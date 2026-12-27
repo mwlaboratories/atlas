@@ -1,0 +1,9 @@
+description: |
+  Input processor for the central: how the sticks click and scroll. Either
+  moving a stick switches on the mouse layer, or the sticks click themselves
+  and both pushed up or down together scroll. Parameter: 0 for this half's
+  stick, 1 for the other half's.
+
+compatible: "atlas,tp-mode"
+
+include: ip_one_param.yaml

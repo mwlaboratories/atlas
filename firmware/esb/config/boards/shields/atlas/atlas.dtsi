@@ -17,11 +17,12 @@
 &xiao_serial { status = "disabled"; };
 
 / {
-    /* ESB split transport address config (same on dongle and halves) */
+    /* ESB address: the same on the dongle and both halves, and not the one of
+     * old_prototype, so the two keyboards can be on at the same time */
     esb_split {
         compatible = "zmk,esb-split";
-        base-addr-0 = <0xE7 0xE7 0xE7 0xE7>;
-        base-addr-1 = <0xC2 0xC2 0xC2 0xC2>;
+        base-addr-0 = <0x4D 0x57 0x4C 0x31>;
+        base-addr-1 = <0xA7 0x1A 0x53 0x34>;
         addr-prefix = <0xE7 0xC2 0xC3 0xC4 0xC5 0xC6 0xC7 0xC8>;
     };
 

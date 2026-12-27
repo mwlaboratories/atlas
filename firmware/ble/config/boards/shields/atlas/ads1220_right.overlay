@@ -85,6 +85,14 @@
 };
 
 / {
+    /* the left half passes on stick settings the Atlas app sent it without a cable */
+    behaviors {
+        tpset: tpset {
+            compatible = "atlas,behavior-tp-set";
+            #binding-cells = <2>;
+        };
+    };
+
     tp_curve: tp_curve {
         compatible = "atlas,tp-curve";
         source = <&trackpoint>;
