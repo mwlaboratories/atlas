@@ -96,7 +96,7 @@
         compatible = "zmk,input-listener";
         device = <&trackpoint_right>;
         /* the right half does not see this half's keys: typing guard here */
-        input-processors = <&tp_guard 100>, <&zip_xy_scaler 1 2>, <&tp_mode 1>;
+        input-processors = <&tp_guard 100>, <&tp_mode 1>;
 
         scroll {
             layers = <6>;

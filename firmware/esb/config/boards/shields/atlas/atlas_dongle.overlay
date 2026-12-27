@@ -154,7 +154,7 @@
     trackpoint_right_listener {
         compatible = "zmk,input-listener";
         device = <&tp_right>;
-        input-processors = <&tp_guard 100>, <&zip_xy_scaler 1 2>, <&tp_mode 1>;
+        input-processors = <&tp_guard 100>, <&tp_mode 1>;
 
         scroll {
             layers = <6>;
