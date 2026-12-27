@@ -1,0 +1,8 @@
+description: Takes apart the packed movement events of a stick that sits on the other side of a radio (CONFIG_ATLAS_TP_PACK)
+compatible: "atlas,tp-unpack"
+include: base.yaml
+properties:
+  source:
+    type: phandle
+    required: true
+    description: the split input device the packed events arrive on

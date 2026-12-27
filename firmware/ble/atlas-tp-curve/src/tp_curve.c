@@ -270,6 +270,29 @@ static bool z_step(float x, float y, uint32_t ms, float *gain)
 }
 #endif
 
+/*
+ * One movement of the pointer. Over a radio every event is a packet of its
+ * own, so there (CONFIG_ATLAS_TP_PACK) both axes travel as one event and the
+ * receiving side takes them apart again (tp_unpack.c): half the packets, and
+ * the two axes of one movement can no longer arrive apart or one without the
+ * other.
+ */
+static void emit(int dx, int dy)
+{
+	if (IS_ENABLED(CONFIG_ATLAS_TP_PACK)) {
+		input_report(self, INPUT_EV_REL, INPUT_REL_MISC,
+			     (int32_t)(((uint32_t)(uint16_t)(int16_t)dy << 16) | (uint16_t)(int16_t)dx),
+			     true, K_NO_WAIT);
+		return;
+	}
+	if (dx) {
+		input_report_rel(self, INPUT_REL_X, dx, dy == 0, K_NO_WAIT);
+	}
+	if (dy) {
+		input_report_rel(self, INPUT_REL_Y, dy, true, K_NO_WAIT);
+	}
+}
+
 static float lp(float fc, float dt)
 {
 	float w = 6.2832f * fc * dt;
@@ -492,12 +515,7 @@ static void raw_cb(const struct device *dev, int ch, int32_t raw)
 	S.acc[0] -= dx;
 	S.acc[1] -= dy;
 	if (dx || dy) {
-		if (dx) {
-			input_report_rel(self, INPUT_REL_X, dx, dy == 0, K_NO_WAIT);
-		}
-		if (dy) {
-			input_report_rel(self, INPUT_REL_Y, dy, true, K_NO_WAIT);
-		}
+		emit(dx, dy);
 	}
 
 #ifdef CONFIG_ATLAS_TP_CURVE_LAB
@@ -511,6 +529,38 @@ static void raw_cb(const struct device *dev, int ch, int32_t raw)
 		k_msgq_put(&tele_q, &t, K_NO_WAIT);
 	}
 #endif
+}
+
+/*
+ * Link test: for a number of seconds, send what a moving stick sends (both
+ * axes, 125 times a second), one count up and one count down in turn so the
+ * pointer stays where it is. The receiving side counts what arrives.
+ */
+static atomic_t burst_left;
+static bool burst_up;
+
+static void burst_work_fn(struct k_work *work)
+{
+	int v = (burst_up = !burst_up) ? 1 : -1;
+
+	emit(v, v);
+}
+static K_WORK_DEFINE(burst_work, burst_work_fn);
+
+static void burst_tick(struct k_timer *timer)
+{
+	if (atomic_dec(&burst_left) <= 0) {
+		k_timer_stop(timer);
+		return;
+	}
+	k_work_submit(&burst_work);
+}
+static K_TIMER_DEFINE(burst_timer, burst_tick, NULL);
+
+void atlas_tp_burst(int seconds)
+{
+	atomic_set(&burst_left, CLAMP(seconds, 0, 120) * 125);
+	k_timer_start(&burst_timer, K_MSEC(8), K_MSEC(8));
 }
 
 #ifdef CONFIG_ATLAS_TP_CURVE_LAB
@@ -557,6 +607,9 @@ static void command(char *line)
 	}
 	if (!strcmp(line, "log")) {
 		atomic_set(&log_on, val > 0);
+	} else if (!strcmp(line, "burst")) {
+		atlas_tp_burst((int)val);
+		put(out, snprintf(out, sizeof(out), "OK,burst\n"));
 	} else if (!strcmp(line, "boot")) {
 		/* Restart into the bootloader, so an update needs no reset button. */
 		put(out, snprintf(out, sizeof(out), "OK,boot\n"));

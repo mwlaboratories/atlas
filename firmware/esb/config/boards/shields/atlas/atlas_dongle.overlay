@@ -118,6 +118,17 @@
         map = <INPUT_REL_X INPUT_REL_HWHEEL>, <INPUT_REL_Y INPUT_REL_WHEEL>;
     };
 
+    /* a half sends both axes of a movement in one packet; here they come apart */
+    tp_left: tp_unpack_left {
+        compatible = "atlas,tp-unpack";
+        source = <&trackpoint_left>;
+    };
+
+    tp_right: tp_unpack_right {
+        compatible = "atlas,tp-unpack";
+        source = <&trackpoint_right>;
+    };
+
     tp_guard: tp_guard {
         compatible = "atlas,tp-guard";
         #input-processor-cells = <1>;
@@ -130,7 +141,7 @@
 
     trackpoint_left_listener {
         compatible = "zmk,input-listener";
-        device = <&trackpoint_left>;
+        device = <&tp_left>;
         input-processors = <&tp_guard 100>, <&tp_mode 0>;
 
         scroll {
@@ -141,7 +152,7 @@
 
     trackpoint_right_listener {
         compatible = "zmk,input-listener";
-        device = <&trackpoint_right>;
+        device = <&tp_right>;
         input-processors = <&tp_guard 100>, <&zip_xy_scaler 1 2>, <&tp_mode 1>;
 
         scroll {

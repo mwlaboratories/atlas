@@ -1,0 +1,85 @@
+#+title: Atlas firmware
+#+options: toc:nil num:nil
+
+* Architecture
+
+Both firmware versions run on the v4.3 PCBs.
+
+In =firmware/ble/=, the left half runs the keymap and connects to the host
+over BLE or USB. The right half connects to the left over BLE.
+
+#+begin_example
+Host <--BLE or USB-- Left (central + trackpoint) <--BLE-- Right (peripheral + trackpoint)
+#+end_example
+
+In =firmware/esb/=, a USB dongle runs the keymap. Both halves connect to
+it over Enhanced ShockBurst (ESB) and pair by address without bonding.
+
+#+begin_example
+Host <--USB-- Dongle (central) <--ESB-- Left  (peripheral + trackpoint)
+                               <--ESB-- Right (peripheral + trackpoint)
+#+end_example
+
+We flashed the ESB firmware on our set. The keys, both sticks and
+battery levels for both halves work. The computer sees the dongle as
+an ordinary USB keyboard, so it works in firmware setup screens before
+the operating system starts. Bluetooth doesn't.
+
+We haven't tested sleep yet.
+
+Pointer sampling and report rates
+
+| Stick | Both builds sample each stick 125 times per second |
+| BLE   | Up to 133 reports per second per link if the host grants a 7.5 ms connection interval. The left stick crosses one BLE link, the right two |
+| ESB   | The host can poll the USB dongle up to 1000 times per second. We haven't measured the pointer report rate yet |
+
+* Tap and press detection
+
+A constant current feeds the stick, so pressing down changes the voltage
+across it. The ADS1220 reads this voltage alongside the two force outputs
+without extra components.
+
+- *Tap.* Sideways force jumps within one sample as pressure peaks. Both
+  subside within about 0.1 s. The firmware freezes the pointer at the
+  initial jump.
+- *Press.* Sustained pressure holds the assigned button down at the
+  starting position until release. Press harder to slow the pointer.
+- *Drift correction.* The firmware adjusts the rest position while the
+  stick is still, preventing drift if you touch it at power-up.
+
+* Click modes
+
+You can switch between two ways to click.
+
+** Mouse layer
+
+Moving either stick activates the mouse layer. The thumb keys act as
+mouse buttons until the layer switches off. The default is 1 s after
+the last movement.
+
+#+begin_example
+Thumb keys: | SCROLL | LCLK | LCLK | RCLK |
+#+end_example
+
+** Stick clicks
+
+The mouse layer stays off and the thumb keys keep their usual functions.
+Tap or press the left stick for the left button and the right stick for
+the right button. You can swap the buttons.
+
+Push both sticks up or down together to scroll.
+
+* Settings
+
+The Atlas app lets you change pointer speed, click mode and the mouse
+layer timeout over Bluetooth or through the dongle.
+
+To change the pressure settings for taps and presses, connect a USB
+cable to the half you want to adjust.
+
+* Previous work
+
+- =proto/breakout-v1= - breakout-board prototype in daily use.
+- =bench/ads1220= - bench-tested ADS1220 strain-gauge ADC firmware.
+- =archive/ads1220-integration=, =archive/restore-prototype= - tags
+  preserving the tips of earlier branches.

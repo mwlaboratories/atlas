@@ -13,6 +13,7 @@
 #define DT_DRV_COMPAT atlas_tp_mode
 
 #include <stdlib.h>
+#include <string.h>
 #include <drivers/input_processor.h>
 #include <zephyr/device.h>
 #include <zephyr/input/input.h>
@@ -24,6 +25,7 @@
 #define MOUSE_LAYER 5
 #define PRIOR_IDLE_MS 150 /* not in the middle of typing: a bump must not turn space into a click */
 #define FRESH_MS 100      /* both sticks count as pushed together within this time */
+#define AFTER_SCROLL_MS 150 /* no pointer movement this long after two-stick scrolling ends */
 #define SCROLL_DIV 6      /* pointer counts per scroll step, own stick; the other arrives halved */
 
 #include "tp_params.h"
@@ -73,7 +75,8 @@ static void mouse_layer_touch(void)
 
 /* ---- direct: both sticks pushed the same way, up or down, scroll ---- */
 static struct side { int32_t x, y; uint32_t ms; int32_t rest; } S[2];
-static bool scrolling;
+static bool scrolling, scroll_ended;
+static uint32_t scroll_end_ms;
 
 static void side_add(struct side *s, uint16_t code, int32_t value, uint32_t now)
 {
@@ -110,10 +113,62 @@ static bool together(uint32_t now)
 	return (S[0].y > 0) == (S[1].y > 0);
 }
 
+/*
+ * ---- link statistics: how evenly a stick's reports arrive ----
+ * Counted per stick on complete reports (sync), for the link test of
+ * tp_curve.c. Gaps of half a second and more are pauses, not part of a run.
+ */
+#define GAP_BINS 128
+static struct stat { uint32_t n, last, max; uint16_t gap[GAP_BINS]; } T[2];
+
+void atlas_tp_stat_reset(void)
+{
+	memset(T, 0, sizeof(T));
+}
+
+/* reports, then the gap in ms that 50, 99 and 99.9 % stay under, and the longest */
+void atlas_tp_stat(int side, uint32_t out[5])
+{
+	const struct stat *s = &T[side ? 1 : 0];
+	static const uint16_t per_mille[3] = {500, 990, 999};
+	uint32_t total = 0, seen = 0;
+
+	for (int i = 0; i < GAP_BINS; i++) {
+		total += s->gap[i];
+	}
+	out[0] = s->n;
+	out[4] = s->max;
+	for (int p = 0, i = 0; p < 3; p++) {
+		uint32_t want = (total * per_mille[p] + 999) / 1000;
+
+		while (i < GAP_BINS - 1 && seen + s->gap[i] < want) {
+			seen += s->gap[i++];
+		}
+		out[1 + p] = total ? i : 0;
+	}
+}
+
+/* Called where a stick's reports come in: before anything can drop them (typing guard). */
+void atlas_tp_stat_add(int side)
+{
+	struct stat *s = &T[side];
+	uint32_t now = k_uptime_get_32(), gap = now - s->last;
+
+	if (s->n && gap < 500) {
+		s->gap[MIN(gap, GAP_BINS - 1)]++;
+		s->max = MAX(s->max, gap);
+	}
+	s->last = now;
+	s->n++;
+}
+
 static int mode_handle_event(const struct device *dev, struct input_event *event, uint32_t side,
 			     uint32_t unused, struct zmk_input_processor_state *state)
 {
 	side = side ? 1 : 0;
+	if (event->sync && !IS_ENABLED(CONFIG_ATLAS_TP_UNPACK)) {
+		atlas_tp_stat_add(side);
+	}
 	if (!atlas_tp_direct()) {
 		scrolling = false;
 		if (event->type == INPUT_EV_REL) {
@@ -135,10 +190,22 @@ static int mode_handle_event(const struct device *dev, struct input_event *event
 
 	uint32_t now = k_uptime_get_32();
 
+	bool was = scrolling;
+
 	side_add(&S[side], event->code, event->value, now);
 	scrolling = together(now);
 	if (!scrolling) {
 		S[side].rest = 0;
+		if (was) {
+			scroll_end_ms = now;
+			scroll_ended = true;
+		}
+		/* the sticks are never let go at the same instant: what the slower one
+		 * still sends just after scrolling must not move the pointer */
+		if (scroll_ended && now - scroll_end_ms < AFTER_SCROLL_MS) {
+			return ZMK_INPUT_PROC_STOP;
+		}
+		scroll_ended = false;
 		return ZMK_INPUT_PROC_CONTINUE;
 	}
 	if (event->code == INPUT_REL_X) {

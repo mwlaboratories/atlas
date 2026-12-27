@@ -12,6 +12,15 @@ config ATLAS_TP_CURVE_LAB
 	depends on ATLAS_TP_CURVE && UART_INTERRUPT_DRIVEN
 	select UART_LINE_CTRL
 
+config ATLAS_TP_PACK
+	bool "Send both axes of a stick movement as one event (halves on a radio split)"
+	depends on ATLAS_TP_CURVE
+
+config ATLAS_TP_UNPACK
+	bool "Take packed stick movements apart again (the receiving side)"
+	default y
+	depends on DT_HAS_ATLAS_TP_UNPACK_ENABLED
+
 config ATLAS_TP_GUARD
 	bool "Typing guard for the other half's stick (input processor)"
 	default y

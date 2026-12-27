@@ -1,0 +1,26 @@
+#+title: Atlas hardware
+#+options: toc:nil num:nil
+
+* Trackpoint wiring
+
+Each half uses an ADS1220 to read a bare strain-gauge stick. With the stick
+pointing up and the ribbon to the left, the contacts run from far to near.
+
+| b | REFN0 | supply - |
+| a | REFP0 | supply + (excitation current) |
+| y | AIN1  | left/right output |
+| x | AIN0  | away/toward output |
+
+The right stick rotates 180°, reversing the contact order at J1.
+We verified the pinout on the stick with a multimeter in October 2026.
+
+* Parts (per half)
+
+| XIAO nRF52840 Plus (Seeed 102010672) | 1 |
+| ADS1220IRVAR, VQFN-16               | 1 |
+| Kailh Choc hotswap CPG135001S30     | 17 |
+| 1N4148W SOD-123 diode               | 17 |
+| C&K PCM12SMTR power switch          | 1 |
+| C&K PTS810 reset button             | 1 |
+| Strain-gauge trackpoint stick       | 1 (hand-soldered to J1) |
+| 701535 LiPo cell                    | 1 (hand-soldered to BT1) |

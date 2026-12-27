@@ -7,125 +7,44 @@
 
 * Atlas
 
-34-key split ergonomic keyboard with a trackpoint on each half. Per-half XIAO
-nRF52840 Plus, BLE split, ZMK firmware, Choc V2 hotswap, 20 × 17 mm column
-stagger.
+Atlas is a 34-key split keyboard with a pointing stick on each half.
+You can move the pointer with either hand while you type.
 
-- *Tap to click.* A short tap on a stick is a left click, and the pointer
-  stays where it was.
-- *Press and drag.* Press down on a stick and steer to drag; let go to drop.
-- *Hands stay on the home row.* The sticks are ignored for a moment after a
-  key press, so typing does not move the pointer or click.
+** Features
 
-** Status (December 2026)
+- Click with the thumb keys or tap the sticks themselves.
+- With stick clicks enabled, push both sticks up or down together to scroll.
+- Typing doesn't move the pointer or trigger clicks.
+- Connect over Bluetooth, a USB cable or a wireless USB dongle.
+- Each half reports its own battery level.
+- ZMK firmware and open hardware.
 
-The first 5 PCBs (v4.3) have arrived. The keys and both trackpoints work. You
-can tap to click or press and drag with either stick. We soldered a battery
-into each half, and Atlas now runs on battery power and connects to the
-computer over Bluetooth. Each half reports its own battery level. We haven’t
-tested sleep yet.
+** Status
+
+Both firmware versions run on our v4.3 PCBs. We've tested the keys,
+both sticks and both battery levels with the USB dongle. It also works
+in firmware setup screens before the operating system starts.
+We haven't tested sleep yet.
+
+Two sticks let us combine movements in ways a single pointing device
+can't. Scrolling is the first example. We'd like to explore others,
+possibly with separate behaviour on the game layer.
 
 ** Repository
 
-| =cad/=                    | Parts to print or mill, per half: housing, switch plate, bottom plate, trackpoint spacer. See =cad/README.org= |
-| =pcb/=                    | KiCad boards v4.3: =atlas-left=, =atlas-right= and =atlas-panel= (both halves, as ordered); STEP models in =pcb/export/= |
-| =firmware/ble/=           | ZMK workspace, BLE split: shields =atlas= (the PCB; 4×5 col2row diode matrix, ADS1220 trackpoints) and =old_prototype= (breakout prototype) |
-| =firmware/esb/=           | The same two shields with the halves on Enhanced ShockBurst to a USB dongle |
-| =images/=, =nix/=         | Photo, keymap drawing and the keymap-drawer setup |
-| =licenses/=               | License texts, see below |
+| =cad/=            | Housing, switch plate, bottom plate and trackpoint spacer |
+| =pcb/=            | KiCad boards and STEP models                              |
+| =firmware/ble/=   | ZMK firmware with Bluetooth between the halves            |
+| =firmware/esb/=   | ZMK firmware with a USB dongle and Enhanced ShockBurst     |
+| =images/=, =nix/= | Photo, keymap drawing and keymap-drawer setup             |
+| =licenses/=       | Full license texts                                       |
 
-** Architecture
+See [[file:docs/hardware.org][Hardware]] for trackpoint wiring and parts per half, and [[file:docs/firmware.org][Firmware]] for architecture, pointer rates, click modes, settings and previous work.
 
-There are two firmware builds, one per radio link between the halves.
-
-=firmware/ble/=: the left half is the central. It runs the keymap and talks to
-the host; the right half reaches it over BLE.
-
-#+begin_example
-Host <--BLE or USB-- Left (central + trackpoint) <--BLE-- Right (peripheral + trackpoint)
-#+end_example
-
-=firmware/esb/=: a USB dongle is the central and runs the keymap. Both halves
-are peripherals and reach it over Enhanced ShockBurst. They pair to the dongle
-by address, with no bonding step.
-
-#+begin_example
-Host <--USB-- Dongle (central) <--ESB-- Left  (peripheral + trackpoint)
-                               <--ESB-- Right (peripheral + trackpoint)
-#+end_example
-
-How often the pointer can move:
-
-| Stick | The firmware reads each stick 125 times per second, in both builds |
-| BLE   | A BLE link passes at most 133 reports per second (7.5 ms connection interval), and only if the host grants that interval. The left stick crosses one link, the right stick two |
-| ESB   | The dongle is a USB device, which a host can poll up to 1000 times per second. Not measured on the v4.3 PCBs yet |
-
-** Trackpoint wiring
-
-Bare strain-gauge stick, read by an ADS1220 per half.
-Stick up, ribbon to the left, contacts far → near:
-
-| b | REFN0 | supply − |
-| a | REFP0 | supply + (excitation current) |
-| y | AIN1  | left/right output |
-| x | AIN0  | away/toward output |
-
-The right half's stick is turned 180°, so its J1 order is reversed.
-Verified with a multimeter on the real stick (October 2026).
-
-** Tap and press on the stick
-
-Besides its two force outputs, the firmware reads the voltage across the whole
-stick. The stick is fed with a constant current, so pressing down on it changes
-that voltage: a third reading from the same ADC, no extra parts.
-
-- A tap shows as a jump of the sideways force within one sample together with
-  a pressure peak, gone again within about 0.1 s. The pointer is held still
-  from the jump itself, so the tap does not move it.
-- A press is pressure that stays. The left button goes down where the press
-  began and comes up when the stick is let go. The harder the press, the
-  slower the pointer.
-- The rest position adjusts itself while the stick lies still, so a touch at
-  power-up does not leave the pointer creeping.
-
-The thresholds are in =firmware/ble/atlas-tp-curve/src/tp_curve.c=. They were
-found on one left stick.
-
-** Mouse layer
-
-When the trackpoint moves, the mouse layer auto-activates for ~1 s after
-the last movement.
-
-#+begin_example
-Thumb keys: | SCROLL | LCLK | LCLK | RCLK |
-#+end_example
-
-** Parts (per half)
-
-| XIAO nRF52840 Plus (Seeed 102010672) | 1  |
-| ADS1220IRVAR, VQFN-16               | 1  |
-| Kailh Choc hotswap CPG135001S30     | 17 |
-| 1N4148W SOD-123 diode               | 17 |
-| C&K PCM12SMTR power switch          | 1  |
-| C&K PTS810 reset button             | 1  |
-| Strain-gauge trackpoint stick       | 1 (hand-soldered to J1) |
-| 701535 LiPo cell                    | 1 (hand-soldered to BT1) |
-
-** Previous work
-
-- =proto/breakout-v1= — breakout-board prototype (daily driver).
-- =bench/ads1220= — ADS1220 strain-gauge ADC firmware, bench-proven.
-- =archive/ads1220-integration=, =archive/restore-prototype= — tips of
-  earlier branches, kept as tags.
-
-** License
+** Licenses
 
 - Hardware (=cad/=, =pcb/=): CERN-OHL-S-2.0
 - Firmware (=firmware/=, =nix/=): GPL-3.0
 - Documentation and images: CC-BY-SA-4.0
 
-Full texts in =licenses/=.
-
-** Links
-
-- [[https://mwlabs.be][mwlabs.be]] — mwlabs.
+[[https://mwlabs.be][MW Labs]]

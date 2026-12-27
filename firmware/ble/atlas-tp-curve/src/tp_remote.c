@@ -4,7 +4,8 @@
  * same lines as on the serial link of tp_curve.c:
  *
  *   host -> device  [0x54 'T', half, text...]   half 0 = this half, 1 = the other
- *                   "name value", "save", "reset", or "?" (this half only)
+ *                   "name value", "save", "reset", or "?" (this half only);
+ *                   "stat" and "stat 0" for the link test, "boot" for an update
  *   device -> host  [0x54 'T', half, text...]   "P,name,value*1000", "OK,save",
  *                   "H,<stored|defaults>", "E"
  *
@@ -21,6 +22,10 @@
 #include <string.h>
 #include <math.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/reboot.h>
+#if IS_ENABLED(CONFIG_RETENTION_BOOT_MODE)
+#include <zephyr/retention/bootmode.h>
+#endif
 #include <raw_hid/events.h>
 #include <zmk/behavior.h>
 #include <zmk/event_manager.h>
@@ -102,6 +107,32 @@ static void handle(uint8_t half, char *line)
 
 		snprintf(out, sizeof(out), "%s,%s", err ? "E" : "OK", line);
 		reply(half, out);
+	} else if (!strcmp(line, "stat")) {
+#if IS_ENABLED(CONFIG_ATLAS_TP_MODE)
+		/* link test: "stat 0" starts counting anew, "stat" reads both sticks */
+		if (arg) {
+			atlas_tp_stat_reset();
+			reply(half, "OK,stat");
+			return;
+		}
+		for (int side = 0; side < 2; side++) {
+			uint32_t v[5];
+
+			atlas_tp_stat(side, v);
+			snprintf(out, sizeof(out), "N,%d,%u,%u,%u,%u,%u", side, v[0], v[1], v[2], v[3], v[4]);
+			reply(half, out);
+		}
+#endif
+	} else if (!strcmp(line, "boot")) {
+		/* Restart into the bootloader, so an update needs no reset button. */
+		reply(half, "OK,boot");
+		k_msleep(100);
+#if IS_ENABLED(CONFIG_RETENTION_BOOT_MODE)
+		bootmode_set(BOOT_MODE_TYPE_BOOTLOADER);
+		sys_reboot(SYS_REBOOT_WARM);
+#else
+		sys_reboot(0x57);
+#endif
 	} else if (!strcmp(line, "?")) {
 		if (!own) {
 			reply(half, "E,?");

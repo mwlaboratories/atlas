@@ -41,3 +41,9 @@ const char *atlas_tp_name(int i);
 float atlas_tp_get(int i);
 bool atlas_tp_set(int i, float val);
 bool atlas_tp_stored(void);
+
+/* link test (tp_curve.c sends, tp_mode.c counts) */
+void atlas_tp_burst(int seconds);
+void atlas_tp_stat_reset(void);
+void atlas_tp_stat_add(int side);
+void atlas_tp_stat(int side, uint32_t out[5]);
