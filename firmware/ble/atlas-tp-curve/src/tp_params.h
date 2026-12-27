@@ -28,6 +28,7 @@ struct params {
 	 * themselves (tp_mode.c). New values go at the end: stored settings are read by position. */
 	float direct;
 	float mlms; /* central only: ms the mouse layer stays on after the last movement */
+	float inert; /* central only: two-stick scrolling runs on after letting go, fading in about this many ms; 0 = off */
 };
 
 extern struct params atlas_tp_p;
@@ -35,6 +36,7 @@ extern struct params atlas_tp_p;
 bool atlas_tp_direct(void);
 bool atlas_tp_swap(void);
 uint32_t atlas_tp_layer_ms(void);
+uint32_t atlas_tp_inertia_ms(void);
 int atlas_tp_store(bool save);
 int atlas_tp_count(void);
 const char *atlas_tp_name(int i);

@@ -24,7 +24,7 @@
 	 * found, none while steering, nudging or typing */ \
 	.tap = 1, .ztap = 80, .tdur = 110, .slew = 80000, .fon = 40000, .zhold = 100, .xt = 0.3f, \
 	.hms = 40, .zrel = 50, .rms = 60, .hgain = 0.35f, .kms = 100, .kwait = 40, \
-	.az = 20000, .azt = 3000, .direct = 0, .mlms = 1000, \
+	.az = 20000, .azt = 3000, .direct = 0, .mlms = 1000, .inert = 350, \
 }
 
 struct params atlas_tp_p = DEFAULTS;
@@ -38,7 +38,7 @@ static const struct { const char *name; float *v; } names[] = {
 	{"tap", &P.tap}, {"ztap", &P.ztap}, {"tdur", &P.tdur}, {"slew", &P.slew}, {"fon", &P.fon},
 	{"zhold", &P.zhold}, {"xt", &P.xt}, {"hms", &P.hms}, {"zrel", &P.zrel}, {"rms", &P.rms},
 	{"hgain", &P.hgain}, {"kms", &P.kms}, {"kwait", &P.kwait}, {"az", &P.az}, {"azt", &P.azt},
-	{"direct", &P.direct}, {"mlms", &P.mlms},
+	{"direct", &P.direct}, {"mlms", &P.mlms}, {"inert", &P.inert},
 };
 
 bool atlas_tp_direct(void)
@@ -50,6 +50,11 @@ bool atlas_tp_direct(void)
 bool atlas_tp_swap(void)
 {
 	return P.direct > 1.5f;
+}
+
+uint32_t atlas_tp_inertia_ms(void)
+{
+	return P.inert < 1.0f ? 0 : (uint32_t)CLAMP(P.inert, 50.0f, 2000.0f);
 }
 
 uint32_t atlas_tp_layer_ms(void)

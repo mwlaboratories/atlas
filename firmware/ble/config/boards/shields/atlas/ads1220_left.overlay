@@ -62,6 +62,7 @@
     tp_mode: tp_mode {
         compatible = "atlas,tp-mode";
         #input-processor-cells = <1>;
+        inertia-device = <&tp_curve>;
     };
 
     tp_curve: tp_curve {

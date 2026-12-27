@@ -7,3 +7,8 @@ description: |
 compatible: "atlas,tp-mode"
 
 include: ip_one_param.yaml
+
+properties:
+  inertia-device:
+    type: phandle
+    description: The input device of this half's stick. With it, two-stick scrolling runs on for a moment after both sticks are let go; the steps are reported on this device.

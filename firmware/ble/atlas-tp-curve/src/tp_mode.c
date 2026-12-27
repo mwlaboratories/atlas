@@ -12,6 +12,7 @@
  */
 #define DT_DRV_COMPAT atlas_tp_mode
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <drivers/input_processor.h>
@@ -32,6 +33,7 @@
 
 static volatile uint32_t key_ms;
 static volatile bool key_seen;
+static volatile bool coasting;
 
 static int key_listener(const zmk_event_t *eh)
 {
@@ -40,6 +42,7 @@ static int key_listener(const zmk_event_t *eh)
 	if (ev && ev->state) {
 		key_ms = k_uptime_get_32();
 		key_seen = true;
+		coasting = false; /* any key stops a scroll that is running on */
 	}
 	return ZMK_EV_EVENT_BUBBLE;
 }
@@ -162,6 +165,85 @@ void atlas_tp_stat_add(int side)
 	s->n++;
 }
 
+/*
+ * ---- direct: scrolling runs on after both sticks are let go ----
+ * Like a flick on a touchpad: the speed the scroll had fades out. Any key,
+ * click or new stick movement stops it. The steps are reported on the device
+ * named in inertia-device, so they take the same road as the stick's own.
+ */
+#define COAST_TICK_MS 10
+#define COAST_END_MS 40     /* no stick movement for this long while scrolling: let go */
+#define COAST_START 80.0f   /* steps per second: slower than this was a stop, not a flick */
+#define COAST_STOP 20.0f
+#define SPEED_MS 120.0f     /* the scroll speed is taken over about this long */
+
+#if DT_INST_NODE_HAS_PROP(0, inertia_device)
+static const struct device *const wheel_dev = DEVICE_DT_GET(DT_INST_PHANDLE(0, inertia_device));
+#else
+static const struct device *const wheel_dev;
+#endif
+
+static float speed_sum, coast_v, coast_rest;
+static uint32_t speed_ms;
+
+static void speed_add(int32_t steps, uint32_t now)
+{
+	speed_sum = speed_sum * expf(-(float)(now - speed_ms) / SPEED_MS) + steps;
+	speed_ms = now;
+}
+
+static void coast_work_fn(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(coast_work, coast_work_fn);
+
+static void coast_work_fn(struct k_work *work)
+{
+	uint32_t tau = atlas_tp_inertia_ms();
+
+	if (!coasting || !tau) {
+		coasting = false;
+		return;
+	}
+	coast_v *= expf(-(float)COAST_TICK_MS / tau);
+	coast_rest += coast_v * COAST_TICK_MS / 1000.0f;
+
+	int32_t steps = (int32_t)coast_rest;
+
+	coast_rest -= steps;
+	if (steps) {
+		input_report_rel(wheel_dev, INPUT_REL_WHEEL, steps, true, K_NO_WAIT);
+	}
+	if (fabsf(coast_v) < COAST_STOP) {
+		coasting = false;
+		return;
+	}
+	k_work_schedule(&coast_work, K_MSEC(COAST_TICK_MS));
+}
+
+static void coast_stop(void)
+{
+	coasting = false;
+}
+
+/* both sticks went quiet while scrolling */
+static void scroll_end_work_fn(struct k_work *work)
+{
+	float v = speed_sum / (SPEED_MS / 1000.0f);
+
+	if (!scrolling) {
+		return;
+	}
+	scrolling = false;
+	scroll_end_ms = k_uptime_get_32();
+	scroll_ended = true;
+	if (wheel_dev && atlas_tp_inertia_ms() && fabsf(v) >= COAST_START) {
+		coast_v = v;
+		coast_rest = 0;
+		coasting = true;
+		k_work_schedule(&coast_work, K_MSEC(COAST_TICK_MS));
+	}
+}
+static K_WORK_DELAYABLE_DEFINE(scroll_end_work, scroll_end_work_fn);
+
 static int mode_handle_event(const struct device *dev, struct input_event *event, uint32_t side,
 			     uint32_t unused, struct zmk_input_processor_state *state)
 {
@@ -178,6 +260,7 @@ static int mode_handle_event(const struct device *dev, struct input_event *event
 	}
 	if (event->type == INPUT_EV_KEY) {
 		/* one stick is the left button, the other the right; which is which can be swapped */
+		coast_stop();
 		if ((side != 0) != atlas_tp_swap() && event->code == INPUT_BTN_0) {
 			event->code = INPUT_BTN_1;
 		}
@@ -197,6 +280,8 @@ static int mode_handle_event(const struct device *dev, struct input_event *event
 	if (!scrolling) {
 		S[side].rest = 0;
 		if (was) {
+			/* one stick went on alone: a stop, nothing to run on */
+			k_work_cancel_delayable(&scroll_end_work);
 			scroll_end_ms = now;
 			scroll_ended = true;
 		}
@@ -206,8 +291,15 @@ static int mode_handle_event(const struct device *dev, struct input_event *event
 			return ZMK_INPUT_PROC_STOP;
 		}
 		scroll_ended = false;
+		coast_stop();
 		return ZMK_INPUT_PROC_CONTINUE;
 	}
+	coast_stop();
+	if (!was) {
+		speed_sum = 0;
+		speed_ms = now;
+	}
+	k_work_reschedule(&scroll_end_work, K_MSEC(COAST_END_MS));
 	if (event->code == INPUT_REL_X) {
 		return ZMK_INPUT_PROC_STOP;
 	}
@@ -219,6 +311,7 @@ static int mode_handle_event(const struct device *dev, struct input_event *event
 	if (!steps) {
 		return ZMK_INPUT_PROC_STOP;
 	}
+	speed_add(steps, now);
 	event->code = INPUT_REL_WHEEL;
 	event->value = steps;
 	return ZMK_INPUT_PROC_CONTINUE;
@@ -228,5 +321,5 @@ static const struct zmk_input_processor_driver_api mode_api = {
 	.handle_event = mode_handle_event,
 };
 
-DEVICE_DT_INST_DEFINE(0, NULL, NULL, NULL, NULL, POST_KERNEL, CONFIG_KERNEL_INIT_PRIORITY_DEFAULT,
-		      &mode_api);
+/* after the device the scroll steps are reported on */
+DEVICE_DT_INST_DEFINE(0, NULL, NULL, NULL, NULL, POST_KERNEL, 96, &mode_api);
